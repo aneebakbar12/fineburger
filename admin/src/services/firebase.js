@@ -620,11 +620,21 @@ export const updateOrderStatus = async (id, status, additionalData = {}) => {
             return cachedOrderSnap;
         };
 
-        // Rider delivery stats are incremented server-side by the onOrderDelivered Cloud Function.
+        // Increment rider delivery stats when order is marked delivered
         if (status === 'delivered') {
             const orderSnap = await getOrderSnapshot();
             if (orderSnap.exists()) {
                 const oData = orderSnap.data();
+                const riderId = oData.assignedRiderId;
+                if (riderId && !oData.riderStatsRecorded) {
+                    await updateDoc(doc(db, 'riders', riderId), {
+                        'stats.deliveredOrders': increment(1),
+                        'stats.lastDeliveredAt': serverTimestamp()
+                    });
+                    await updateDoc(doc(db, 'orders', id), {
+                        riderStatsRecorded: true
+                    });
+                }
 
                 // If counter Dine-in or Takeaway cash order, credit active cashier shift drawer
                 const targetShiftId = additionalData.shiftId || oData.shiftId;

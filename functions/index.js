@@ -194,20 +194,9 @@ exports.onOrderDelivered = functions.firestore
         if (!riderId) return null;
 
         try {
-            await db.runTransaction(async (transaction) => {
-                const orderSnap = await transaction.get(change.after.ref);
-                if (!orderSnap.exists) return;
-                const orderData = orderSnap.data();
-                if (orderData.riderStatsRecorded) return;
-
-                const riderRef = db.collection('riders').doc(riderId);
-                transaction.update(riderRef, {
-                    'stats.deliveredOrders': admin.firestore.FieldValue.increment(1),
-                    'stats.lastDeliveredAt': admin.firestore.FieldValue.serverTimestamp()
-                });
-                transaction.update(change.after.ref, {
-                    riderStatsRecorded: true
-                });
+            await db.collection('riders').doc(riderId).update({
+                'stats.deliveredOrders': admin.firestore.FieldValue.increment(1),
+                'stats.lastDeliveredAt': admin.firestore.FieldValue.serverTimestamp()
             });
             console.log(`✅ Stats incremented for rider ${riderId} on order ${context.params.orderId}`);
         } catch (err) {
