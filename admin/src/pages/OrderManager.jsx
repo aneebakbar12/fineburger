@@ -4,6 +4,7 @@ import {
     subscribeToOrders,
     subscribeToInventory,
     updateOrderStatus,
+    updateOrderDetails,
     getServerTimestamp,
     subscribeToRiders,
     assignOrderToRider
@@ -12,6 +13,7 @@ import { useToast } from '../context/ToastContext';
 import { useCashierShift } from '../context/CashierShiftContext';
 import { THERMAL_80MM_BASE_CSS } from '../utils/printStyles';
 import ConfirmModal from '../components/ConfirmModal';
+import EditOrderModal from '../components/EditOrderModal';
 import {
     SearchIcon,
     FilterIcon,
@@ -19,7 +21,8 @@ import {
     CheckIcon,
     ClockIcon,
     CloseIcon,
-    RidersIcon
+    RidersIcon,
+    EditIcon
 } from '../components/Icons';
 import '../styles/admin.css';
 
@@ -123,7 +126,8 @@ const OrderDetailsModal = ({
     onPrintToken,
     riders,
     onAssignRider,
-    onRequestCancel
+    onRequestCancel,
+    onEdit
 }) => {
     const [selectedRiderId, setSelectedRiderId] = useState(order?.assignedRiderId || '');
 
@@ -401,6 +405,31 @@ const OrderDetailsModal = ({
                                     <span>Print Token (KOT)</span>
                                 </button>
                             )}
+
+                            {onEdit && order.status !== 'cancelled' && (
+                                <button
+                                    onClick={() => {
+                                        onClose();
+                                        onEdit(order.id);
+                                    }}
+                                    className="btn btn-secondary"
+                                    style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '6px',
+                                        padding: '10px 16px',
+                                        fontSize: '13px',
+                                        backgroundColor: 'rgba(59, 130, 246, 0.14)',
+                                        borderColor: 'rgba(59, 130, 246, 0.45)',
+                                        color: '#93c5fd',
+                                        fontWeight: 700
+                                    }}
+                                    title="Edit Order Items, Quantities, or Customer Details"
+                                >
+                                    <EditIcon width={15} height={15} />
+                                    <span>Edit Order</span>
+                                </button>
+                            )}
                         </div>
 
                         <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -504,6 +533,7 @@ const OrderManager = () => {
     const [riders, setRiders] = useState([]);
     const [loading, setLoading] = useState(true);
     const [selectedOrderId, setSelectedOrderId] = useState(null);
+    const [editingOrderId, setEditingOrderId] = useState(null);
     const [isKdsMode, setIsKdsMode] = useState(false);
 
     // Auto-Print Kitchen Token preference (persisted in localStorage)
@@ -666,6 +696,8 @@ const OrderManager = () => {
 
     const selectedOrder = orders.find(o => o.id === selectedOrderId) || null;
     const selectedOrderRef = selectedOrder ? getOrderRef(selectedOrder) : null;
+    const editingOrder = orders.find(o => o.id === editingOrderId) || null;
+    const editingOrderRef = editingOrder ? getOrderRef(editingOrder) : null;
 
     // Real-time status counters
     const statusCounts = {
@@ -756,6 +788,16 @@ const OrderManager = () => {
         if (!cancellingOrderId) return;
         await handleStatusUpdate(cancellingOrderId, 'cancelled');
         setCancellingOrderId(null);
+    };
+
+    const handleSaveOrderEdit = async (orderId, updatedData) => {
+        const res = await updateOrderDetails(orderId, updatedData);
+        if (res.success) {
+            toast.success('Order updated successfully! Stock & totals synced.');
+        } else {
+            toast.error('Failed to update order: ' + (res.error || 'Unknown error'));
+        }
+        return res;
     };
 
     const handleAssignRider = async (orderId, riderId, riderName) => {
@@ -1574,6 +1616,32 @@ const OrderManager = () => {
                                         </div>
 
                                         <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                                            {order.status !== 'cancelled' && (
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        setEditingOrderId(order.id);
+                                                    }}
+                                                    style={{
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        gap: '4px',
+                                                        padding: '3px 7px',
+                                                        backgroundColor: 'rgba(59, 130, 246, 0.14)',
+                                                        border: '1px solid rgba(59, 130, 246, 0.35)',
+                                                        borderRadius: '4px',
+                                                        color: '#93c5fd',
+                                                        fontSize: '11px',
+                                                        fontWeight: 700,
+                                                        cursor: 'pointer'
+                                                    }}
+                                                    title="Edit Order"
+                                                >
+                                                    <EditIcon width={12} height={12} />
+                                                    <span>Edit</span>
+                                                </button>
+                                            )}
                                             {order.orderType && (
                                                 <span style={{
                                                     fontSize: '11px', fontWeight: 700, textTransform: 'uppercase',
@@ -1923,6 +1991,16 @@ const OrderManager = () => {
                 riders={riders}
                 onAssignRider={handleAssignRider}
                 onRequestCancel={(id) => setCancellingOrderId(id)}
+                onEdit={(id) => setEditingOrderId(id)}
+            />
+
+            {/* Edit Order Modal */}
+            <EditOrderModal
+                order={editingOrder}
+                orderRef={editingOrderRef}
+                isOpen={!!editingOrder}
+                onClose={() => setEditingOrderId(null)}
+                onSave={handleSaveOrderEdit}
             />
 
             {/* Accessible Confirmation Modal for Cancellation */}

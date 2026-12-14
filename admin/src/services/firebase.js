@@ -757,6 +757,160 @@ export const updateOrderStatus = async (id, status, additionalData = {}) => {
     }
 };
 
+/**
+ * Edit an existing order's items, customer info, order type, payment method, and totals.
+ * Automatically reconciles menu-item stock, inventory ingredient deductions, and cashier shift totals.
+ */
+export const updateOrderDetails = async (id, updatedData) => {
+    try {
+        const orderRef = doc(db, 'orders', id);
+        const orderSnap = await getDoc(orderRef);
+        if (!orderSnap.exists()) {
+            return { success: false, error: 'Order not found.' };
+        }
+
+        const orderData = orderSnap.data();
+        if (orderData.status === 'cancelled') {
+            return { success: false, error: 'Cancelled orders cannot be edited.' };
+        }
+
+        const oldItems = Array.isArray(orderData.items) ? orderData.items : [];
+        const newItems = Array.isArray(updatedData.items) ? updatedData.items : [];
+
+        // 1. Reconcile menu item stockLevel deltas if stock was already deducted
+        if (orderData.stockDeducted) {
+            const oldQtyMap = {};
+            const newQtyMap = {};
+
+            for (const item of oldItems) {
+                if (!item.id) continue;
+                oldQtyMap[item.id] = (oldQtyMap[item.id] || 0) + (Number(item.quantity) || 1);
+            }
+            for (const item of newItems) {
+                if (!item.id) continue;
+                newQtyMap[item.id] = (newQtyMap[item.id] || 0) + (Number(item.quantity) || 1);
+            }
+
+            const allItemIds = new Set([...Object.keys(oldQtyMap), ...Object.keys(newQtyMap)]);
+            for (const itemId of allItemIds) {
+                const delta = (newQtyMap[itemId] || 0) - (oldQtyMap[itemId] || 0);
+                if (delta === 0) continue;
+
+                const menuItemRef = doc(db, 'items', itemId);
+                const menuItemSnap = await getDoc(menuItemRef);
+                if (menuItemSnap.exists()) {
+                    const mData = menuItemSnap.data();
+                    if (mData.stockLevel !== undefined && mData.stockLevel !== null) {
+                        const currentStock = Number(mData.stockLevel) || 0;
+                        const newStock = Math.max(0, currentStock - delta);
+                        const itemUpdates = { stockLevel: newStock };
+                        if (newStock === 0) {
+                            itemUpdates.inStock = false;
+                        } else if (delta < 0 && mData.inStock === false && newStock > 0) {
+                            itemUpdates.inStock = true;
+                        }
+                        await updateDoc(menuItemRef, itemUpdates);
+                    }
+                }
+            }
+        }
+
+        // 2. Reconcile inventory ingredient deductions if ingredients were already deducted
+        let nextDeductedIngredients = orderData.deductedIngredients || null;
+        if (orderData.ingredientsDeducted) {
+            const oldDeductions = orderData.deductedIngredients || {};
+            const newDeductions = {};
+
+            for (const orderItem of newItems) {
+                const itemQty = Number(orderItem.quantity) || 1;
+                if (!orderItem.id) continue;
+                const menuItemSnap = await getDoc(doc(db, 'items', orderItem.id));
+                if (menuItemSnap.exists()) {
+                    const menuItemData = menuItemSnap.data();
+                    if (Array.isArray(menuItemData.ingredients)) {
+                        for (const ing of menuItemData.ingredients) {
+                            if (ing.inventoryItemId && Number(ing.quantity) > 0) {
+                                const totalIngQty = (Number(ing.quantity) || 0) * itemQty;
+                                newDeductions[ing.inventoryItemId] = (newDeductions[ing.inventoryItemId] || 0) + totalIngQty;
+                            }
+                        }
+                    }
+                }
+            }
+
+            const allInvIds = new Set([...Object.keys(oldDeductions), ...Object.keys(newDeductions)]);
+            for (const invId of allInvIds) {
+                const delta = (Number(newDeductions[invId]) || 0) - (Number(oldDeductions[invId]) || 0);
+                if (delta === 0) continue;
+
+                const invRef = doc(db, 'inventory', invId);
+                const invSnap = await getDoc(invRef);
+                if (invSnap.exists()) {
+                    const currentStock = Number(invSnap.data().stockLevel) || 0;
+                    const newStock = Math.max(0, currentStock - delta);
+                    await updateDoc(invRef, {
+                        stockLevel: newStock,
+                        updatedAt: serverTimestamp()
+                    });
+                    syncInventoryStockProjection(invId, {
+                        name: invSnap.data().name,
+                        stockLevel: newStock,
+                        unit: invSnap.data().unit
+                    }).catch(() => {});
+                }
+            }
+
+            nextDeductedIngredients = newDeductions;
+        }
+
+        // 3. Reconcile cashier shift drawer if this order already credited a shift
+        const oldTotal = Number(orderData.total) || 0;
+        const newTotal = Number(updatedData.total) || 0;
+        if (orderData.shiftRecorded && orderData.shiftId && oldTotal !== newTotal) {
+            try {
+                const totalDelta = newTotal - oldTotal;
+                await updateDoc(doc(db, 'shifts', orderData.shiftId), {
+                    counterCashSales: increment(totalDelta)
+                });
+            } catch (sErr) {
+                console.warn('Could not reconcile shift counter sales on order edit:', sErr);
+            }
+        }
+
+        // 4. Persist updated order fields
+        const mergedCustomer = {
+            ...(orderData.customer || {}),
+            ...(updatedData.customer || {})
+        };
+
+        const updatePayload = {
+            items: newItems,
+            subtotal: Number(updatedData.subtotal) || 0,
+            discount: Number(updatedData.discount) || 0,
+            deliveryFee: Number(updatedData.deliveryFee) || 0,
+            total: newTotal,
+            orderType: updatedData.orderType || orderData.orderType || 'Dine-in',
+            paymentMethod: updatedData.paymentMethod || orderData.paymentMethod || 'Cash',
+            orderTaker: updatedData.orderTaker ?? orderData.orderTaker ?? '',
+            customer: mergedCustomer,
+            notes: updatedData.notes ?? orderData.notes ?? '',
+            lastEditedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+            editCount: increment(1)
+        };
+
+        if (orderData.ingredientsDeducted) {
+            updatePayload.deductedIngredients = nextDeductedIngredients;
+        }
+
+        await updateDoc(orderRef, updatePayload);
+        return { success: true };
+    } catch (error) {
+        console.error('Error updating order details:', error);
+        return { success: false, error: error.message };
+    }
+};
+
 
 // ==========================================
 // SANITIZED PUBLIC INVENTORY STOCK PROJECTION
