@@ -545,8 +545,15 @@ export const deleteSlider = async (id) => {
 
 // Orders
 export const subscribeToOrders = (callback, options = {}) => {
-    const { limitCount = null, onError } = options;
-    const constraints = [orderBy('createdAt', 'desc')];
+    const { limitCount = null, startDate = null, endDate = null, onError } = options;
+    const constraints = [];
+    if (startDate instanceof Date && !isNaN(startDate.getTime())) {
+        constraints.push(where('createdAt', '>=', startDate));
+    }
+    if (endDate instanceof Date && !isNaN(endDate.getTime())) {
+        constraints.push(where('createdAt', '<=', endDate));
+    }
+    constraints.push(orderBy('createdAt', 'desc'));
     if (typeof limitCount === 'number' && limitCount > 0) {
         constraints.push(limit(limitCount));
     }
@@ -613,21 +620,11 @@ export const updateOrderStatus = async (id, status, additionalData = {}) => {
             return cachedOrderSnap;
         };
 
-        // Increment rider delivery stats when order is marked delivered
+        // Rider delivery stats are incremented server-side by the onOrderDelivered Cloud Function.
         if (status === 'delivered') {
             const orderSnap = await getOrderSnapshot();
             if (orderSnap.exists()) {
                 const oData = orderSnap.data();
-                const riderId = oData.assignedRiderId;
-                if (riderId && !oData.riderStatsRecorded) {
-                    await updateDoc(doc(db, 'riders', riderId), {
-                        'stats.deliveredOrders': increment(1),
-                        'stats.lastDeliveredAt': serverTimestamp()
-                    });
-                    await updateDoc(doc(db, 'orders', id), {
-                        riderStatsRecorded: true
-                    });
-                }
 
                 // If counter Dine-in or Takeaway cash order, credit active cashier shift drawer
                 const targetShiftId = additionalData.shiftId || oData.shiftId;

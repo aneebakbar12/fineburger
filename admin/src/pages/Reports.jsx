@@ -22,11 +22,30 @@ const Reports = () => {
     const [revenueByMonth, setRevenueByMonth] = useState([]);
 
     useEffect(() => {
-        const unsubscribe = subscribeToOrders((newOrders) => {
-            setOrders(newOrders);
-        });
+        let startDate = null;
+        if (dateFilter !== 'all') {
+            // Keep at least 6 months of history for the 7-day & 6-month trend charts
+            const sixMonthsAgo = new Date();
+            sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
+            sixMonthsAgo.setHours(0, 0, 0, 0);
+            startDate = sixMonthsAgo;
+
+            if (dateFilter === 'custom' && customStartDate) {
+                const customStart = new Date(customStartDate);
+                if (!isNaN(customStart.getTime()) && customStart < startDate) {
+                    startDate = customStart;
+                }
+            }
+        }
+
+        const unsubscribe = subscribeToOrders(
+            (newOrders) => {
+                setOrders(newOrders);
+            },
+            { startDate }
+        );
         return () => unsubscribe();
-    }, []);
+    }, [dateFilter, customStartDate]);
 
     useEffect(() => {
         applyFilters(orders, dateFilter);

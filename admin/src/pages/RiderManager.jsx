@@ -45,7 +45,7 @@ const RiderManager = () => {
 
         const unsubscribeOrders = subscribeToOrders((ordersData) => {
             setOrders(ordersData || []);
-        });
+        }, { limitCount: 200 });
 
         const unsubscribeCodes = subscribeToUnusedCodes((codesData) => {
             setUnusedCodes(codesData || []);

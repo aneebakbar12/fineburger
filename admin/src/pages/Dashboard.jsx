@@ -56,7 +56,7 @@ const Dashboard = () => {
     const [categoryData, setCategoryData] = useState([]);
     const [aiInsights, setAiInsights] = useState([]);
     const [loading, setLoading] = useState(true);
-    const [dateRange, setDateRange] = useState('all'); // 'today', '7days', '30days', 'custom', 'all'
+    const [dateRange, setDateRange] = useState('30days'); // 'today', '7days', '30days', 'custom', 'all'
     const [customDateFrom, setCustomDateFrom] = useState('');
     const [customDateTo, setCustomDateTo] = useState('');
     const [rawOrders, setRawOrders] = useState([]);
@@ -66,34 +66,65 @@ const Dashboard = () => {
 
     useEffect(() => {
         let cancelled = false;
-        const fetchData = async () => {
+        const fetchStatic = async () => {
             try {
                 const [categories, items] = await Promise.all([
                     getCategories(),
                     getMenuItems()
                 ]);
                 if (cancelled) return;
-
                 setRawItems(items || []);
                 setRawCategories(categories || []);
-
-                unsubscribeRef.current = subscribeToOrders((orders) => {
-                    if (cancelled) return;
-                    setRawOrders(orders || []);
-                    setLoading(false);
-                });
             } catch (err) {
-                console.error("Error loading dashboard data:", err);
-                if (!cancelled) setLoading(false);
+                console.error("Error loading dashboard catalog:", err);
             }
         };
+        fetchStatic();
+        return () => {
+            cancelled = true;
+        };
+    }, []);
 
-        fetchData();
+    useEffect(() => {
+        let cancelled = false;
+        const now = new Date();
+        let startDate = null;
+        let endDate = null;
+
+        if (dateRange === 'today') {
+            startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+            endDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
+        } else if (dateRange === '7days') {
+            startDate = new Date(now);
+            startDate.setDate(startDate.getDate() - 7);
+        } else if (dateRange === '30days') {
+            startDate = new Date(now);
+            startDate.setDate(startDate.getDate() - 30);
+        } else if (dateRange === 'custom') {
+            if (customDateFrom) startDate = new Date(customDateFrom);
+            if (customDateTo) endDate = new Date(customDateTo + 'T23:59:59');
+        }
+
+        unsubscribeRef.current = subscribeToOrders(
+            (orders) => {
+                if (cancelled) return;
+                setRawOrders(orders || []);
+                setLoading(false);
+            },
+            {
+                startDate,
+                endDate,
+                onError: () => {
+                    if (!cancelled) setLoading(false);
+                }
+            }
+        );
+
         return () => {
             cancelled = true;
             if (unsubscribeRef.current) unsubscribeRef.current();
         };
-    }, []);
+    }, [dateRange, customDateFrom, customDateTo]);
 
     useEffect(() => {
         if (rawOrders.length > 0 || !loading) {

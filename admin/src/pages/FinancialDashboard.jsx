@@ -39,7 +39,7 @@ const FinancialDashboard = () => {
     useEffect(() => {
         const unsubShifts = subscribeToAllShifts(setShifts);
         const unsubRiders = subscribeToRiders(setRiders);
-        const unsubOrders = subscribeToOrders(setOrders);
+        const unsubOrders = subscribeToOrders(setOrders, { limitCount: 200 });
 
         return () => {
             unsubShifts();
