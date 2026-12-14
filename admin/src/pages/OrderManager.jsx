@@ -532,6 +532,9 @@ const OrderManager = () => {
     const [orders, setOrders] = useState([]);
     const [riders, setRiders] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [ordersLimit, setOrdersLimit] = useState(50);
+    const [loadError, setLoadError] = useState(null);
+    const [retryKey, setRetryKey] = useState(0);
     const [selectedOrderId, setSelectedOrderId] = useState(null);
     const [editingOrderId, setEditingOrderId] = useState(null);
     const [isKdsMode, setIsKdsMode] = useState(false);
@@ -622,38 +625,64 @@ const OrderManager = () => {
         }
     };
 
+    // Automatically expand to all orders when a date range filter is applied
     useEffect(() => {
-        const unsubscribeOrders = subscribeToOrders((newOrders) => {
-            const list = newOrders || [];
-            setOrders(list);
-            setLoading(false);
+        if ((dateFrom || dateTo) && ordersLimit !== null) {
+            setOrdersLimit(null);
+        }
+    }, [dateFrom, dateTo, ordersLimit]);
 
-            if (isInitialOrdersLoadRef.current) {
-                list.forEach(o => knownOrderIdsRef.current.add(o.id));
-                isInitialOrdersLoadRef.current = false;
-            } else {
-                if (autoPrintTokensRef.current && handlePrintKitchenTokenRef.current) {
-                    // Auto-print tokens for both Online customer orders ('pending') AND in-store counter/POS orders ('preparing' placed by staff)
-                    const incomingKitchenOrders = list.filter(o =>
-                        !knownOrderIdsRef.current.has(o.id) &&
-                        (o.status === 'pending' || (o.status === 'preparing' && o.placedByStaff))
-                    );
+    // Orders stream (defaults to latest 50; expands on demand)
+    useEffect(() => {
+        setLoadError(null);
+        const unsubscribeOrders = subscribeToOrders(
+            (newOrders) => {
+                const list = newOrders || [];
+                setOrders(list);
+                setLoading(false);
+                setLoadError(null);
 
-                    incomingKitchenOrders.forEach((newOrder, idx) => {
-                        knownOrderIdsRef.current.add(newOrder.id);
-                        setTimeout(() => {
-                            if (handlePrintKitchenTokenRef.current) {
-                                handlePrintKitchenTokenRef.current(newOrder, true);
-                            }
-                        }, idx * 400);
-                        const channelLabel = newOrder.placedByStaff ? 'Counter' : 'Online';
-                        toast.success(`🖨️ Auto-printed ${channelLabel} KOT token for #${getOrderRef(newOrder)}`);
-                    });
+                if (isInitialOrdersLoadRef.current) {
+                    list.forEach(o => knownOrderIdsRef.current.add(o.id));
+                    isInitialOrdersLoadRef.current = false;
+                } else {
+                    if (autoPrintTokensRef.current && handlePrintKitchenTokenRef.current) {
+                        // Auto-print tokens for both Online customer orders ('pending') AND in-store counter/POS orders ('preparing' placed by staff)
+                        const incomingKitchenOrders = list.filter(o =>
+                            !knownOrderIdsRef.current.has(o.id) &&
+                            (o.status === 'pending' || (o.status === 'preparing' && o.placedByStaff))
+                        );
+
+                        incomingKitchenOrders.forEach((newOrder, idx) => {
+                            knownOrderIdsRef.current.add(newOrder.id);
+                            setTimeout(() => {
+                                if (handlePrintKitchenTokenRef.current) {
+                                    handlePrintKitchenTokenRef.current(newOrder, true);
+                                }
+                            }, idx * 400);
+                            const channelLabel = newOrder.placedByStaff ? 'Counter' : 'Online';
+                            toast.success(`🖨️ Auto-printed ${channelLabel} KOT token for #${getOrderRef(newOrder)}`);
+                        });
+                    }
+                    list.forEach(o => knownOrderIdsRef.current.add(o.id));
                 }
-                list.forEach(o => knownOrderIdsRef.current.add(o.id));
+            },
+            {
+                limitCount: ordersLimit,
+                onError: (err) => {
+                    setLoadError(err?.message || 'Unable to connect to live order stream.');
+                    setLoading(false);
+                }
             }
-        });
+        );
 
+        return () => {
+            unsubscribeOrders();
+        };
+    }, [ordersLimit, retryKey]);
+
+    // Inventory & Riders streams (independent of orders pagination)
+    useEffect(() => {
         const unsubscribeInventory = subscribeToInventory((items) => {
             setInventoryItems(items || []);
             const lowItems = (items || []).filter(i => (Number(i.stockLevel) || 0) <= (Number(i.lowStockThreshold) || 10));
@@ -681,7 +710,6 @@ const OrderManager = () => {
         });
 
         return () => {
-            unsubscribeOrders();
             unsubscribeInventory();
             if (unsubscribeRiders) unsubscribeRiders();
         };
@@ -1548,7 +1576,37 @@ const OrderManager = () => {
                     <div style={{ fontSize: '18px', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '8px' }}>
                         Loading Orders...
                     </div>
-                    <p style={{ margin: 0 }}>Connecting to live database stream</p>
+                    <p style={{ margin: 0 }}>Connecting to live database stream (latest {ordersLimit || 'all'} orders)</p>
+                </div>
+            ) : loadError && orders.length === 0 ? (
+                <div style={{
+                    padding: '40px 20px',
+                    textAlign: 'center',
+                    backgroundColor: 'rgba(239, 68, 68, 0.08)',
+                    borderRadius: 'var(--radius-lg)',
+                    border: '1px solid rgba(239, 68, 68, 0.35)',
+                    margin: '20px 0'
+                }}>
+                    <h3 style={{ margin: '0 0 8px 0', color: '#fca5a5' }}>Could Not Load Orders</h3>
+                    <p style={{ margin: '0 0 16px 0', color: 'var(--text-secondary)', fontSize: '13px' }}>{loadError}</p>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setLoading(true);
+                            setRetryKey((k) => k + 1);
+                        }}
+                        style={{
+                            backgroundColor: 'var(--color-accent, #FFB400)',
+                            color: '#000',
+                            border: 'none',
+                            borderRadius: '6px',
+                            padding: '8px 18px',
+                            fontWeight: 700,
+                            cursor: 'pointer'
+                        }}
+                    >
+                        Retry Connection
+                    </button>
                 </div>
             ) : filteredOrders.length === 0 ? (
                 <div style={{
@@ -1566,6 +1624,25 @@ const OrderManager = () => {
                             ? 'Try clearing the search box or changing the status tab.'
                             : 'Orders will appear here automatically when placed.'}
                     </p>
+                    {ordersLimit !== null && (searchQuery || statusFilter !== 'all' || orderTypeFilter !== 'all') && (
+                        <button
+                            type="button"
+                            onClick={() => setOrdersLimit(null)}
+                            style={{
+                                marginTop: '14px',
+                                backgroundColor: 'rgba(255, 180, 0, 0.14)',
+                                color: 'var(--color-accent, #FFB400)',
+                                border: '1px solid rgba(255, 180, 0, 0.4)',
+                                borderRadius: '6px',
+                                padding: '8px 16px',
+                                fontWeight: 700,
+                                fontSize: '13px',
+                                cursor: 'pointer'
+                            }}
+                        >
+                            Search Across All Orders
+                        </button>
+                    )}
                 </div>
             ) : (
                 <div className={`order-grid ${isKdsMode ? 'kds-grid' : ''}`} style={{
@@ -1976,6 +2053,50 @@ const OrderManager = () => {
                             </div>
                         );
                     })}
+                </div>
+            )}
+
+            {/* On-demand older orders loader (default: latest 50 orders) */}
+            {!loading && ordersLimit !== null && orders.length >= ordersLimit && (
+                <div style={{
+                    display: 'flex',
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                    gap: '12px',
+                    flexWrap: 'wrap',
+                    padding: '18px',
+                    marginTop: '16px',
+                    backgroundColor: 'var(--surface-card)',
+                    borderRadius: '10px',
+                    border: '1px solid var(--surface-border)'
+                }}>
+                    <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
+                        Showing latest <strong>{orders.length}</strong> orders
+                    </span>
+                    <button
+                        type="button"
+                        onClick={() => setOrdersLimit((prev) => (prev || 50) + 50)}
+                        className="btn btn-secondary"
+                        style={{ padding: '7px 14px', fontSize: '13px', fontWeight: 600 }}
+                    >
+                        Load 50 More
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setOrdersLimit(null)}
+                        style={{
+                            backgroundColor: 'rgba(255, 180, 0, 0.14)',
+                            color: 'var(--color-accent, #FFB400)',
+                            border: '1px solid rgba(255, 180, 0, 0.4)',
+                            borderRadius: '6px',
+                            padding: '7px 14px',
+                            fontSize: '13px',
+                            fontWeight: 700,
+                            cursor: 'pointer'
+                        }}
+                    >
+                        Load All Orders
+                    </button>
                 </div>
             )}
 

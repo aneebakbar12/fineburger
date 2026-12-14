@@ -2,7 +2,11 @@
 // Get these from: Firebase Console > Project Settings > General > Your apps > SDK setup and configuration
 
 import { initializeApp } from 'firebase/app';
-import { getFirestore } from 'firebase/firestore';
+import {
+    initializeFirestore,
+    persistentLocalCache,
+    persistentMultipleTabManager
+} from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import { getAuth } from 'firebase/auth';
 import { getFunctions } from 'firebase/functions';
@@ -20,8 +24,14 @@ const firebaseConfig = {
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
 
-// Initialize services
-export const db = getFirestore(app);
+// Initialize services with auto-detect long polling (prevents WebChannel hangs on restricted networks)
+// and IndexedDB local cache (instant load on revisit)
+export const db = initializeFirestore(app, {
+    experimentalAutoDetectLongPolling: true,
+    localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager()
+    })
+});
 export const storage = getStorage(app);
 export const auth = getAuth(app);
 export const functions = getFunctions(app);

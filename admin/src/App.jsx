@@ -18,7 +18,7 @@ import FinancialDashboard from './pages/FinancialDashboard';
 import CashierManager from './pages/CashierManager';
 import FinancialGate from './components/FinancialGate';
 import CashierShiftModal from './components/CashierShiftModal';
-import { onAuthChange, subscribeToOrders, checkIsAdmin, logoutAdmin } from './services/firebase';
+import { onAuthChange, subscribeToActiveOrders, checkIsAdmin, logoutAdmin } from './services/firebase';
 import { ToastProvider } from './context/ToastContext';
 import { CashierShiftProvider } from './context/CashierShiftContext';
 import './styles/admin.css';
@@ -175,7 +175,7 @@ function App() {
 
                 requestNotificationPermission();
 
-                unsubscribeOrders = subscribeToOrders((newOrders) => {
+                unsubscribeOrders = subscribeToActiveOrders((newOrders) => {
                     // Update pending count for badge
                     const pendingOrders = newOrders.filter(o => o.status === 'pending');
                     setPendingCount(pendingOrders.length);

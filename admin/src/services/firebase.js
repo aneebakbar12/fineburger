@@ -13,6 +13,7 @@ import {
     query,
     where,
     orderBy,
+    limit,
     serverTimestamp,
     onSnapshot,
     writeBatch,
@@ -543,8 +544,13 @@ export const deleteSlider = async (id) => {
 };
 
 // Orders
-export const subscribeToOrders = (callback) => {
-    const q = query(collection(db, 'orders'), orderBy('createdAt', 'desc'));
+export const subscribeToOrders = (callback, options = {}) => {
+    const { limitCount = null, onError } = options;
+    const constraints = [orderBy('createdAt', 'desc')];
+    if (typeof limitCount === 'number' && limitCount > 0) {
+        constraints.push(limit(limitCount));
+    }
+    const q = query(collection(db, 'orders'), ...constraints);
     return onSnapshot(q, (querySnapshot) => {
         const orders = querySnapshot.docs.map(doc => ({
             id: doc.id,
@@ -553,6 +559,29 @@ export const subscribeToOrders = (callback) => {
         callback(orders);
     }, (error) => {
         console.error("Error subscribing to orders:", error);
+        if (typeof onError === 'function') {
+            onError(error);
+        }
+    });
+};
+
+// Lightweight subscription for global notifications & pending badge (only active kitchen/pending orders)
+export const subscribeToActiveOrders = (callback, onError) => {
+    const q = query(
+        collection(db, 'orders'),
+        where('status', 'in', ['pending', 'preparing'])
+    );
+    return onSnapshot(q, (querySnapshot) => {
+        const orders = querySnapshot.docs.map(doc => ({
+            id: doc.id,
+            ...doc.data()
+        }));
+        callback(orders);
+    }, (error) => {
+        console.error("Error subscribing to active orders:", error);
+        if (typeof onError === 'function') {
+            onError(error);
+        }
     });
 };
 
