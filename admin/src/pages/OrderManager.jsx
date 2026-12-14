@@ -1678,47 +1678,22 @@ const OrderManager = () => {
                             >
                                 <div>
                                     {/* Card Top: Order Reference & Badges */}
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                            <h3 style={{ margin: 0, color: 'var(--color-accent, #FFB400)', fontSize: '16px', fontWeight: 800 }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginBottom: '10px' }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                                            <h3 style={{ margin: 0, color: 'var(--color-accent, #FFB400)', fontSize: '16px', fontWeight: 800, whiteSpace: 'nowrap' }}>
                                                 #{orderRef}
                                             </h3>
                                             <span style={{
                                                 fontSize: '11px', fontWeight: 800, textTransform: 'uppercase',
                                                 padding: '2px 8px', borderRadius: '4px',
-                                                backgroundColor: statusColors.bg, color: statusColors.text
+                                                backgroundColor: statusColors.bg, color: statusColors.text,
+                                                whiteSpace: 'nowrap'
                                             }}>
                                                 {statusColors.label}
                                             </span>
                                         </div>
 
-                                        <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                                            {order.status !== 'cancelled' && (
-                                                <button
-                                                    type="button"
-                                                    onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        setEditingOrderId(order.id);
-                                                    }}
-                                                    style={{
-                                                        display: 'inline-flex',
-                                                        alignItems: 'center',
-                                                        gap: '4px',
-                                                        padding: '3px 7px',
-                                                        backgroundColor: 'rgba(59, 130, 246, 0.14)',
-                                                        border: '1px solid rgba(59, 130, 246, 0.35)',
-                                                        borderRadius: '4px',
-                                                        color: '#93c5fd',
-                                                        fontSize: '11px',
-                                                        fontWeight: 700,
-                                                        cursor: 'pointer'
-                                                    }}
-                                                    title="Edit Order"
-                                                >
-                                                    <EditIcon width={12} height={12} />
-                                                    <span>Edit</span>
-                                                </button>
-                                            )}
+                                        <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexShrink: 0 }}>
                                             {order.orderType && (
                                                 <span style={{
                                                     fontSize: '11px', fontWeight: 700, textTransform: 'uppercase',
@@ -1840,7 +1815,35 @@ const OrderManager = () => {
                                         display: 'flex', justifyContent: 'space-between', alignItems: 'center',
                                         paddingTop: '8px', borderTop: '1px solid var(--surface-border)'
                                     }}>
-                                        <span style={{ color: 'var(--text-secondary)', fontSize: '12px' }}>Total Amount</span>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                            <span style={{ color: 'var(--text-secondary)', fontSize: '12px' }}>Total Amount</span>
+                                            {order.status !== 'cancelled' && (
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        setEditingOrderId(order.id);
+                                                    }}
+                                                    style={{
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        gap: '4px',
+                                                        padding: '2px 7px',
+                                                        backgroundColor: 'rgba(59, 130, 246, 0.14)',
+                                                        border: '1px solid rgba(59, 130, 246, 0.35)',
+                                                        borderRadius: '4px',
+                                                        color: '#93c5fd',
+                                                        fontSize: '11px',
+                                                        fontWeight: 700,
+                                                        cursor: 'pointer'
+                                                    }}
+                                                    title="Edit Order"
+                                                >
+                                                    <EditIcon width={11} height={11} />
+                                                    <span>Edit</span>
+                                                </button>
+                                            )}
+                                        </div>
                                         <span style={{ color: 'var(--color-accent)', fontWeight: 800, fontSize: '16px' }}>
                                             Rs. {order.total}
                                         </span>
