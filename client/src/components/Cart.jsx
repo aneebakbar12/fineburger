@@ -356,6 +356,26 @@ const Cart = ({
             setOrderSuccess(true);
             if (onClearCart) onClearCart();
 
+            // Save device-local POS order record so waiters can edit this tablet's active orders (with Owner Code)
+            if (isStaffMode) {
+                const posRecord = {
+                    orderId: result.orderId,
+                    orderReference: ref,
+                    orderType: orderType,
+                    tableNumber: cleanCustomer.tableNumber || '',
+                    customerName: cleanCustomer.name || '',
+                    orderTaker: cleanCustomer.orderTaker || '',
+                    total: finalTotal,
+                    placedAt: Date.now()
+                };
+                try {
+                    const existingPos = JSON.parse(localStorage.getItem('fb_pos_orders') || '[]');
+                    const filteredPos = existingPos.filter(o => o.orderId !== result.orderId);
+                    filteredPos.unshift(posRecord);
+                    localStorage.setItem('fb_pos_orders', JSON.stringify(filteredPos.slice(0, 30)));
+                } catch (_) {}
+            }
+
             // Write to guest history only for online customers (not staff POS counter orders)
             if (!isStaffMode) {
                 const orderRecord = {

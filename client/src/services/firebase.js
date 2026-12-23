@@ -1,4 +1,5 @@
 import { db, auth } from '../firebase-config'; // Assuming auth is exported from config
+import { sha256HexUpper } from '../utils/sha256';
 
 import {
     collection,
@@ -580,4 +581,133 @@ export const isStoreOpen = (settings) => {
 
     // Normal case: opening and closing on the same day (e.g., 10:00 to 22:00)
     return currentTime >= open && currentTime <= close;
+};
+
+// ============================================================
+// POS MODE: OWNER-AUTHORIZED ORDER EDITING (DEVICE-LOCAL ORDERS)
+// ============================================================
+
+/**
+ * Verifies the Owner Order Edit Code against the hash-only capability doc
+ * at editCodeChecks/{SHA256_UPPER}. Never exposes valid codes or lists hashes.
+ */
+export const verifyPosOrderEditCode = async (inputCode) => {
+    try {
+        const cleanCode = String(inputCode || '').trim();
+        if (cleanCode.length < 4) {
+            return { valid: false };
+        }
+        const hash = sha256HexUpper(cleanCode);
+        const snap = await getDoc(doc(db, 'editCodeChecks', hash));
+        return { valid: snap.exists() && snap.data()?.valid === true };
+    } catch (error) {
+        console.error('Error verifying POS order edit code:', error);
+        return { valid: false, error: error.message };
+    }
+};
+
+/**
+ * Real-time listener for a single POS order by document ID.
+ */
+export const subscribeToPosOrderById = (orderId, callback) => {
+    if (!orderId) return () => {};
+    return onSnapshot(
+        doc(db, 'orders', orderId),
+        (docSnap) => {
+            if (docSnap.exists()) {
+                callback({ id: docSnap.id, ...docSnap.data() });
+            } else {
+                callback(null);
+            }
+        },
+        (error) => {
+            console.warn(`Error subscribing to POS order ${orderId}:`, error);
+        }
+    );
+};
+
+const summarizePosOrderItems = (items = []) => {
+    if (!Array.isArray(items) || items.length === 0) return 'None';
+    return items.map((it) => `${Number(it.quantity) || 1}x ${it.name}`).join(', ');
+};
+
+/**
+ * Updates an active POS order after Owner/Manager enters the Order Edit Code.
+ * Server-side firestore.rules verifies editProof against settings/security.orderEditCode
+ * and rejects edits once the order is delivered or cancelled.
+ */
+export const updatePosOrderDetails = async (orderId, updatedData, ownerEditCode) => {
+    try {
+        const cleanCode = String(ownerEditCode || '').trim();
+        if (cleanCode.length < 4) {
+            return { success: false, error: 'Owner authorization code is required.' };
+        }
+
+        const orderRef = doc(db, 'orders', orderId);
+        const orderSnap = await getDoc(orderRef);
+        if (!orderSnap.exists()) {
+            return { success: false, error: 'Order not found.' };
+        }
+
+        const orderData = orderSnap.data();
+        if (!orderData.placedByStaff) {
+            return { success: false, error: 'Only in-store POS orders can be edited from Waitstaff POS Mode.' };
+        }
+        if (!['pending', 'preparing', 'ready'].includes(orderData.status)) {
+            return { success: false, error: 'This order is already completed or cancelled and cannot be edited.' };
+        }
+
+        const prevCount = typeof orderData.editCount === 'number' && Number.isInteger(orderData.editCount)
+            ? orderData.editCount
+            : 0;
+        const nextCount = prevCount + 1;
+        const editProof = sha256HexUpper(`${cleanCode}:${orderId}:${nextCount}`);
+
+        const oldItems = Array.isArray(orderData.items) ? orderData.items : [];
+        const newItems = Array.isArray(updatedData.items) ? updatedData.items : [];
+        const oldTotal = Number(orderData.total) || 0;
+        const newTotal = Number(updatedData.total) || 0;
+
+        const existingHistory = Array.isArray(orderData.editHistory) ? orderData.editHistory : [];
+        const historyEntry = {
+            editedAt: new Date().toISOString(),
+            editedVia: 'POS',
+            previousTotal: oldTotal,
+            newTotal,
+            previousItemsSummary: summarizePosOrderItems(oldItems),
+            newItemsSummary: summarizePosOrderItems(newItems),
+            reason: (updatedData.editReason || '').trim()
+        };
+
+        const mergedCustomer = {
+            ...(orderData.customer || {}),
+            ...(updatedData.customer || {})
+        };
+
+        await updateDoc(orderRef, {
+            items: newItems,
+            subtotal: Number(updatedData.subtotal) || 0,
+            discount: Number(updatedData.discount) || 0,
+            total: newTotal,
+            orderType: updatedData.orderType || orderData.orderType || 'Dine-in',
+            paymentMethod: updatedData.paymentMethod || orderData.paymentMethod || 'Cash',
+            orderTaker: updatedData.orderTaker ?? orderData.orderTaker ?? '',
+            customer: mergedCustomer,
+            notes: updatedData.notes ?? orderData.notes ?? '',
+            editCount: nextCount,
+            editHistory: [...existingHistory, historyEntry],
+            editProof,
+            inventorySyncPending: orderData.ingredientsDeducted ? true : false,
+            lastEditedAt: serverTimestamp(),
+            updatedAt: serverTimestamp()
+        });
+
+        return { success: true };
+    } catch (error) {
+        console.error('Error updating POS order details:', error);
+        const msg = error?.code === 'permission-denied'
+            ? 'Authorization failed or order was already completed. Please ask the Owner to check the Edit Code.'
+            : (error.message || 'Failed to update order.');
+        return { success: false, error: msg };
+    }
 };

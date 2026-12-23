@@ -11,6 +11,7 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
     const [orderTaker, setOrderTaker] = useState('');
     const [paymentMethod, setPaymentMethod] = useState('Cash');
     const [notes, setNotes] = useState('');
+    const [editReason, setEditReason] = useState('');
     const [items, setItems] = useState([]);
     const [discount, setDiscount] = useState(0);
     const [deliveryFee, setDeliveryFee] = useState(0);
@@ -34,6 +35,7 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
         setOrderTaker(order.orderTaker || order.customer?.orderTaker || '');
         setPaymentMethod(order.paymentMethod || (order.orderType === 'Delivery' ? 'COD' : 'Cash'));
         setNotes(order.notes || '');
+        setEditReason('');
         setItems(
             (order.items || []).map((item) => ({
                 ...item,
@@ -158,10 +160,16 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
         setItems((prev) => prev.filter((_, i) => i !== idx));
     };
 
+    const isLocked = order.status === 'delivered' || order.status === 'cancelled';
+
     const handleSubmit = async (e) => {
         e.preventDefault();
         setErrorMsg('');
 
+        if (isLocked) {
+            setErrorMsg('This order has already been completed or cancelled and can no longer be edited.');
+            return;
+        }
         if (items.length === 0) {
             setErrorMsg('Order must contain at least one item.');
             return;
@@ -178,6 +186,7 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
                 paymentMethod,
                 orderTaker: orderTaker.trim(),
                 notes: notes.trim(),
+                editReason: editReason.trim(),
                 items: items.map((it) => ({
                     ...it,
                     quantity: Number(it.quantity) || 1,
@@ -439,6 +448,17 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
                                     value={notes}
                                     onChange={(e) => setNotes(e.target.value)}
                                     placeholder="Optional notes (e.g. extra spicy, no mayo)"
+                                    style={inputStyle}
+                                />
+                            </div>
+
+                            <div style={{ gridColumn: '1 / -1' }}>
+                                <label style={labelStyle}>Reason for Edit (Recorded in Audit Log)</label>
+                                <input
+                                    type="text"
+                                    value={editReason}
+                                    onChange={(e) => setEditReason(e.target.value)}
+                                    placeholder="e.g. Customer added 2 drinks / swapped burger flavor"
                                     style={inputStyle}
                                 />
                             </div>
@@ -815,7 +835,7 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
                         </button>
                         <button
                             type="submit"
-                            disabled={saving || items.length === 0}
+                            disabled={saving || items.length === 0 || isLocked}
                             style={{
                                 backgroundColor: 'var(--color-accent, #FFB400)',
                                 color: '#000',
@@ -824,11 +844,11 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
                                 padding: '10px 22px',
                                 fontWeight: 800,
                                 fontSize: '13px',
-                                cursor: saving || items.length === 0 ? 'not-allowed' : 'pointer',
-                                opacity: saving || items.length === 0 ? 0.6 : 1,
+                                cursor: saving || items.length === 0 || isLocked ? 'not-allowed' : 'pointer',
+                                opacity: saving || items.length === 0 || isLocked ? 0.6 : 1,
                             }}
                         >
-                            {saving ? 'Saving...' : 'Save Order Changes'}
+                            {isLocked ? 'Order Completed (Locked)' : saving ? 'Saving...' : 'Save Order Changes'}
                         </button>
                     </div>
                 </form>

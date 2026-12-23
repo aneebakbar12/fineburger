@@ -5,6 +5,7 @@ import {
     subscribeToInventory,
     updateOrderStatus,
     updateOrderDetails,
+    reconcileOrderInventory,
     getServerTimestamp,
     subscribeToRiders,
     assignOrderToRider
@@ -14,6 +15,7 @@ import { useCashierShift } from '../context/CashierShiftContext';
 import { THERMAL_80MM_BASE_CSS } from '../utils/printStyles';
 import ConfirmModal from '../components/ConfirmModal';
 import EditOrderModal from '../components/EditOrderModal';
+import OwnerAuthModal from '../components/OwnerAuthModal';
 import {
     SearchIcon,
     FilterIcon,
@@ -22,7 +24,9 @@ import {
     ClockIcon,
     CloseIcon,
     RidersIcon,
-    EditIcon
+    EditIcon,
+    EyeIcon,
+    EyeOffIcon
 } from '../components/Icons';
 import '../styles/admin.css';
 
@@ -371,6 +375,41 @@ const OrderDetailsModal = ({
                         </div>
                     </div>
 
+                    {/* Anti-Scam Edit Audit History */}
+                    {Array.isArray(order.editHistory) && order.editHistory.length > 0 && (
+                        <div style={{
+                            backgroundColor: 'rgba(255, 180, 0, 0.06)',
+                            border: '1px solid rgba(255, 180, 0, 0.25)',
+                            borderRadius: '8px',
+                            padding: '12px 14px',
+                            marginBottom: '18px'
+                        }}>
+                            <h4 style={{ margin: '0 0 8px 0', fontSize: '12px', color: 'var(--color-accent, #FFB400)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                                🛡️ Order Edit Audit Log ({order.editHistory.length})
+                            </h4>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '140px', overflowY: 'auto' }}>
+                                {order.editHistory.map((entry, idx) => (
+                                    <div key={idx} style={{ fontSize: '12px', color: 'var(--text-secondary)', borderTop: idx > 0 ? '1px solid rgba(255,255,255,0.06)' : 'none', paddingTop: idx > 0 ? '6px' : 0 }}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                            <strong style={{ color: '#fff' }}>
+                                                {entry.editedVia === 'POS' ? '📱 POS Mode' : '🖥️ Admin Panel'} — Rs. {entry.previousTotal} → Rs. {entry.newTotal}
+                                            </strong>
+                                            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                                                {entry.editedAt ? new Date(entry.editedAt).toLocaleString() : ''}
+                                            </span>
+                                        </div>
+                                        {entry.reason && (
+                                            <div style={{ color: '#fde68a', marginTop: '2px' }}>Reason: {entry.reason}</div>
+                                        )}
+                                        <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                                            Before: {entry.previousItemsSummary} → After: {entry.newItemsSummary}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
                     {/* Footer Actions */}
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid var(--surface-border)', paddingTop: '16px' }}>
                         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -406,7 +445,7 @@ const OrderDetailsModal = ({
                                 </button>
                             )}
 
-                            {onEdit && order.status !== 'cancelled' && (
+                            {onEdit && !['delivered', 'cancelled'].includes(order.status) && (
                                 <button
                                     onClick={() => {
                                         onClose();
@@ -424,7 +463,7 @@ const OrderDetailsModal = ({
                                         color: '#93c5fd',
                                         fontWeight: 700
                                     }}
-                                    title="Edit Order Items, Quantities, or Customer Details"
+                                    title="Owner Code Required — Edit Order Items, Quantities, or Customer Details"
                                 >
                                     <EditIcon width={15} height={15} />
                                     <span>Edit Order</span>
@@ -536,7 +575,21 @@ const OrderManager = () => {
     const [loadError, setLoadError] = useState(null);
     const [retryKey, setRetryKey] = useState(0);
     const [selectedOrderId, setSelectedOrderId] = useState(null);
+    const [isDrawerBalanceHidden, setIsDrawerBalanceHidden] = useState(() => {
+        // Hidden by default like banking apps so bystanders at the counter cannot see cash totals
+        return localStorage.getItem('fineburger_drawer_balance_hidden') !== 'false';
+    });
+
+    const toggleDrawerBalanceHidden = () => {
+        setIsDrawerBalanceHidden((prev) => {
+            const next = !prev;
+            localStorage.setItem('fineburger_drawer_balance_hidden', String(next));
+            return next;
+        });
+    };
+    const [pendingEditOrderId, setPendingEditOrderId] = useState(null);
     const [editingOrderId, setEditingOrderId] = useState(null);
+    const reconcilingIdsRef = useRef(new Set());
     const [isKdsMode, setIsKdsMode] = useState(false);
 
     // Auto-Print Kitchen Token preference (persisted in localStorage)
@@ -642,6 +695,16 @@ const OrderManager = () => {
                 setLoading(false);
                 setLoadError(null);
 
+                // Automatically reconcile inventory for orders edited from Waiter POS Mode after ingredients were deducted
+                list.forEach((o) => {
+                    if (o.inventorySyncPending && o.ingredientsDeducted && !reconcilingIdsRef.current.has(o.id)) {
+                        reconcilingIdsRef.current.add(o.id);
+                        reconcileOrderInventory(o.id).finally(() => {
+                            reconcilingIdsRef.current.delete(o.id);
+                        });
+                    }
+                });
+
                 if (isInitialOrdersLoadRef.current) {
                     list.forEach(o => knownOrderIdsRef.current.add(o.id));
                     isInitialOrdersLoadRef.current = false;
@@ -724,6 +787,8 @@ const OrderManager = () => {
 
     const selectedOrder = orders.find(o => o.id === selectedOrderId) || null;
     const selectedOrderRef = selectedOrder ? getOrderRef(selectedOrder) : null;
+    const pendingEditOrder = orders.find(o => o.id === pendingEditOrderId) || null;
+    const pendingEditOrderRef = pendingEditOrder ? getOrderRef(pendingEditOrder) : null;
     const editingOrder = orders.find(o => o.id === editingOrderId) || null;
     const editingOrderRef = editingOrder ? getOrderRef(editingOrder) : null;
 
@@ -1349,21 +1414,46 @@ const OrderManager = () => {
                                 <span style={{ fontSize: '12px', color: 'var(--text-muted)', marginLeft: '8px', fontWeight: 500 }}>({activeCashier.shiftTitle})</span>
                             </div>
                             <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px', display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
-                                <span>Peti (Float): <strong style={{ color: '#3b82f6' }}>Rs. {activeShift.openingFloat || 0}</strong></span>
+                                <span>Peti (Float): <strong style={{ color: '#3b82f6' }}>{isDrawerBalanceHidden ? 'Rs. ••••' : `Rs. ${activeShift.openingFloat || 0}`}</strong></span>
                                 <span>•</span>
-                                <span>Counter Sales: <strong style={{ color: '#10b981' }}>Rs. {activeShift.counterCashSales || 0}</strong></span>
+                                <span>Counter Sales: <strong style={{ color: '#10b981' }}>{isDrawerBalanceHidden ? 'Rs. ••••' : `Rs. ${activeShift.counterCashSales || 0}`}</strong></span>
                                 <span>•</span>
-                                <span>Rider Cash Drops: <strong style={{ color: '#10b981' }}>Rs. {activeShift.riderCashCollected || 0}</strong></span>
+                                <span>Rider Cash Drops: <strong style={{ color: '#10b981' }}>{isDrawerBalanceHidden ? 'Rs. ••••' : `Rs. ${activeShift.riderCashCollected || 0}`}</strong></span>
                             </div>
                         </div>
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <div style={{ textAlign: 'right', marginRight: '6px' }}>
-                            <div style={{ fontSize: '10px', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Drawer Cash Balance</div>
-                            <div style={{ fontSize: '18px', fontWeight: 900, color: 'var(--color-accent, #FFB400)' }}>
-                                Rs. {(Number(activeShift.openingFloat) || 0) + (Number(activeShift.counterCashSales) || 0) + (Number(activeShift.riderCashCollected) || 0)}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginRight: '4px' }}>
+                            <div style={{ textAlign: 'right' }}>
+                                <div style={{ fontSize: '10px', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Drawer Cash Balance</div>
+                                <div style={{ fontSize: '18px', fontWeight: 900, color: 'var(--color-accent, #FFB400)', minWidth: '92px' }}>
+                                    {isDrawerBalanceHidden
+                                        ? 'Rs. •••••'
+                                        : `Rs. ${(Number(activeShift.openingFloat) || 0) + (Number(activeShift.counterCashSales) || 0) + (Number(activeShift.riderCashCollected) || 0)}`}
+                                </div>
                             </div>
+                            <button
+                                type="button"
+                                onClick={toggleDrawerBalanceHidden}
+                                style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    width: '34px',
+                                    height: '34px',
+                                    borderRadius: '8px',
+                                    backgroundColor: 'var(--surface-elevated, #1d222d)',
+                                    border: '1px solid var(--surface-border, rgba(255,255,255,0.12))',
+                                    color: isDrawerBalanceHidden ? 'var(--text-secondary, #94a3b8)' : 'var(--color-accent, #FFB400)',
+                                    cursor: 'pointer',
+                                    flexShrink: 0
+                                }}
+                                title={isDrawerBalanceHidden ? 'Show Drawer Balance' : 'Hide Drawer Balance'}
+                                aria-label={isDrawerBalanceHidden ? 'Show Drawer Balance' : 'Hide Drawer Balance'}
+                            >
+                                {isDrawerBalanceHidden ? <EyeOffIcon width={17} height={17} /> : <EyeIcon width={17} height={17} />}
+                            </button>
                         </div>
                         <button
                             type="button"
@@ -1815,14 +1905,14 @@ const OrderManager = () => {
                                         display: 'flex', justifyContent: 'space-between', alignItems: 'center',
                                         paddingTop: '8px', borderTop: '1px solid var(--surface-border)'
                                     }}>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                                             <span style={{ color: 'var(--text-secondary)', fontSize: '12px' }}>Total Amount</span>
-                                            {order.status !== 'cancelled' && (
+                                            {!['delivered', 'cancelled'].includes(order.status) && (
                                                 <button
                                                     type="button"
                                                     onClick={(e) => {
                                                         e.stopPropagation();
-                                                        setEditingOrderId(order.id);
+                                                        setPendingEditOrderId(order.id);
                                                     }}
                                                     style={{
                                                         display: 'inline-flex',
@@ -1837,11 +1927,24 @@ const OrderManager = () => {
                                                         fontWeight: 700,
                                                         cursor: 'pointer'
                                                     }}
-                                                    title="Edit Order"
+                                                    title="Owner Code Required to Edit Order"
                                                 >
                                                     <EditIcon width={11} height={11} />
                                                     <span>Edit</span>
                                                 </button>
+                                            )}
+                                            {order.editCount > 0 && (
+                                                <span style={{
+                                                    fontSize: '10px',
+                                                    fontWeight: 700,
+                                                    padding: '2px 6px',
+                                                    borderRadius: '4px',
+                                                    backgroundColor: 'rgba(255, 180, 0, 0.14)',
+                                                    color: '#FFB400',
+                                                    border: '1px solid rgba(255, 180, 0, 0.3)'
+                                                }}>
+                                                    Edited x{order.editCount}
+                                                </span>
                                             )}
                                         </div>
                                         <span style={{ color: 'var(--color-accent)', fontWeight: 800, fontSize: '16px' }}>
@@ -2115,7 +2218,19 @@ const OrderManager = () => {
                 riders={riders}
                 onAssignRider={handleAssignRider}
                 onRequestCancel={(id) => setCancellingOrderId(id)}
-                onEdit={(id) => setEditingOrderId(id)}
+                onEdit={(id) => setPendingEditOrderId(id)}
+            />
+
+            {/* Owner Authorization Modal (required every time before editing) */}
+            <OwnerAuthModal
+                isOpen={!!pendingEditOrder}
+                orderRef={pendingEditOrderRef}
+                onClose={() => setPendingEditOrderId(null)}
+                onAuthorized={() => {
+                    const targetId = pendingEditOrderId;
+                    setPendingEditOrderId(null);
+                    setEditingOrderId(targetId);
+                }}
             />
 
             {/* Edit Order Modal */}

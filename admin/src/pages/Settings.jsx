@@ -1,5 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { getSettings, updateSettings, addSettings } from '../services/firebase';
+import {
+    getSettings,
+    updateSettings,
+    addSettings,
+    getOrderEditCodeStatus,
+    verifyOrderEditCode,
+    verifyFinancialPassword,
+    updateOrderEditCode
+} from '../services/firebase';
 import { useToast } from '../context/ToastContext';
 import '../styles/admin.css';
 
@@ -46,6 +54,13 @@ const Settings = () => {
     const toast = useToast();
     const [settings, setSettings] = useState(null);
     const [loading, setLoading] = useState(false);
+
+    // Owner Order Edit Code state (stored separately in admin-only settings/security)
+    const [editCodeConfigured, setEditCodeConfigured] = useState(false);
+    const [currentAuthCode, setCurrentAuthCode] = useState('');
+    const [newEditCode, setNewEditCode] = useState('');
+    const [confirmEditCode, setConfirmEditCode] = useState('');
+    const [savingEditCode, setSavingEditCode] = useState(false);
     const [formData, setFormData] = useState({
         storeOpen: true,
         forceOpen: true,
@@ -63,7 +78,65 @@ const Settings = () => {
 
     useEffect(() => {
         fetchSettings();
+        fetchEditCodeStatus();
     }, []);
+
+    const fetchEditCodeStatus = async () => {
+        const status = await getOrderEditCodeStatus();
+        setEditCodeConfigured(!!status.configured);
+    };
+
+    const handleSaveOrderEditCode = async (e) => {
+        e.preventDefault();
+        const next = newEditCode.trim();
+        const confirm = confirmEditCode.trim();
+
+        if (next.length < 4) {
+            toast.error('Order Edit Code must be at least 4 characters.');
+            return;
+        }
+        if (next !== confirm) {
+            toast.error('New Order Edit Codes do not match.');
+            return;
+        }
+
+        setSavingEditCode(true);
+        try {
+            if (editCodeConfigured) {
+                const current = currentAuthCode.trim();
+                if (!current) {
+                    toast.error('Enter your current Order Edit Code or Owner Financial Password to change it.');
+                    setSavingEditCode(false);
+                    return;
+                }
+                const editCheck = await verifyOrderEditCode(current);
+                let authorized = editCheck.valid;
+                if (!authorized) {
+                    authorized = await verifyFinancialPassword(current);
+                }
+                if (!authorized) {
+                    toast.error('Current Order Edit Code / Owner Financial Password is incorrect.');
+                    setSavingEditCode(false);
+                    return;
+                }
+            }
+
+            const res = await updateOrderEditCode(next);
+            if (res.success) {
+                toast.success('Owner Order Edit Code saved securely across Admin & POS!');
+                setEditCodeConfigured(true);
+                setCurrentAuthCode('');
+                setNewEditCode('');
+                setConfirmEditCode('');
+            } else {
+                toast.error('Failed to save Order Edit Code: ' + (res.error || 'Unknown error'));
+            }
+        } catch (err) {
+            toast.error('Error saving Order Edit Code: ' + err.message);
+        } finally {
+            setSavingEditCode(false);
+        }
+    };
 
     const fetchSettings = async () => {
         const data = await getSettings();
@@ -327,6 +400,82 @@ const Settings = () => {
                     <button type="submit" className="btn btn-primary" disabled={loading} style={{ padding: '12px 28px', fontSize: '15px' }}>
                         {loading ? 'Saving Settings...' : 'Save Settings'}
                     </button>
+                </div>
+            </form>
+
+            {/* Owner Order Edit Authorization Code (Anti-Fraud Protection) */}
+            <form onSubmit={handleSaveOrderEditCode}>
+                <div className="card" style={{ marginBottom: '30px', borderColor: editCodeConfigured ? 'rgba(16, 185, 129, 0.35)' : 'rgba(255, 180, 0, 0.45)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
+                        <div>
+                            <h2 style={{ margin: 0, color: 'var(--color-accent)', fontSize: '18px' }}>
+                                🔐 Owner Order Edit Authorization Code
+                            </h2>
+                            <p style={{ margin: '6px 0 0 0', fontSize: '13px', color: 'var(--text-secondary)' }}>
+                                Required every single time before editing an active order in both the Admin Panel and Waiter POS Mode. Never saved in browser memory.
+                            </p>
+                        </div>
+                        <span style={{
+                            padding: '4px 10px',
+                            borderRadius: '6px',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                            backgroundColor: editCodeConfigured ? 'rgba(16, 185, 129, 0.15)' : 'rgba(255, 180, 0, 0.15)',
+                            color: editCodeConfigured ? '#34d399' : '#FFB400',
+                            border: `1px solid ${editCodeConfigured ? 'rgba(16, 185, 129, 0.4)' : 'rgba(255, 180, 0, 0.4)'}`
+                        }}>
+                            {editCodeConfigured ? '✓ Code Configured' : '⚠ Not Set Yet'}
+                        </span>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', marginTop: '16px' }}>
+                        {editCodeConfigured && (
+                            <div className="form-group" style={{ margin: 0 }}>
+                                <label className="form-label">Current Edit Code (or Financial Password)</label>
+                                <input
+                                    type="password"
+                                    className="form-input"
+                                    placeholder="Verify current owner code"
+                                    value={currentAuthCode}
+                                    onChange={(e) => setCurrentAuthCode(e.target.value)}
+                                    autoComplete="off"
+                                />
+                            </div>
+                        )}
+                        <div className="form-group" style={{ margin: 0 }}>
+                            <label className="form-label">New Order Edit Code (min 4 chars)</label>
+                            <input
+                                type="password"
+                                className="form-input"
+                                placeholder="e.g. secret owner code"
+                                value={newEditCode}
+                                onChange={(e) => setNewEditCode(e.target.value)}
+                                autoComplete="new-password"
+                            />
+                        </div>
+                        <div className="form-group" style={{ margin: 0 }}>
+                            <label className="form-label">Confirm New Code</label>
+                            <input
+                                type="password"
+                                className="form-input"
+                                placeholder="Re-enter new code"
+                                value={confirmEditCode}
+                                onChange={(e) => setConfirmEditCode(e.target.value)}
+                                autoComplete="new-password"
+                            />
+                        </div>
+                    </div>
+
+                    <div style={{ marginTop: '16px' }}>
+                        <button
+                            type="submit"
+                            className="btn btn-primary"
+                            disabled={savingEditCode}
+                            style={{ padding: '10px 22px', fontSize: '14px' }}
+                        >
+                            {savingEditCode ? 'Saving Code...' : (editCodeConfigured ? 'Update Owner Edit Code' : 'Set Owner Edit Code')}
+                        </button>
+                    </div>
                 </div>
             </form>
         </div>

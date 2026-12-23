@@ -9,6 +9,7 @@ import Home from './pages/Home';
 import Menu from './pages/Menu';
 import About from './pages/About';
 import Orders from './pages/Orders';
+import PosOrders from './pages/PosOrders';
 import OrderTracking from './pages/OrderTracking';
 import {
     subscribeToMenuItems,
@@ -330,6 +331,10 @@ function App() {
                             <Route
                                 path="/orders"
                                 element={<Orders user={user} />}
+                            />
+                            <Route
+                                path="/pos-orders"
+                                element={<PosOrders menuItems={enrichedMenuItems} />}
                             />
                             <Route
                                 path="/track"

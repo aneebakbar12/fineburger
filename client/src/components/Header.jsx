@@ -96,6 +96,7 @@ const Header = ({ cartItemCount, onCartClick, user, onLogout, onSearchClick }) =
                         <nav className="desktop-nav" aria-label="Main Navigation">
                             {!isStaffMode && <Link to="/" className="nav-link">Home</Link>}
                             <Link to="/menu" className="nav-link">Menu</Link>
+                            {isStaffMode && <Link to="/pos-orders" className="nav-link" style={{ color: '#FFB400', fontWeight: 700 }}>📋 POS Orders</Link>}
                             {!isStaffMode && <Link to="/track-order" className="nav-link">Track Order</Link>}
                             {!isStaffMode && <Link to="/about" className="nav-link">About Us</Link>}
                         </nav>
@@ -253,6 +254,12 @@ const Header = ({ cartItemCount, onCartClick, user, onLogout, onSearchClick }) =
                         <span className="nav-link-icon">🍔</span>
                         <span>Menu</span>
                     </Link>
+                    {isStaffMode && (
+                        <Link to="/pos-orders" className="nav-link" onClick={closeNav} style={{ color: '#FFB400', fontWeight: 700 }}>
+                            <span className="nav-link-icon">📋</span>
+                            <span>POS Orders</span>
+                        </Link>
+                    )}
                     {!isStaffMode && (
                         <Link to="/track-order" className="nav-link" onClick={closeNav}>
                             <span className="nav-link-icon">🛵</span>

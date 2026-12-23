@@ -1,5 +1,6 @@
 import { db, auth, functions } from '../firebase-config';
 import { httpsCallable } from 'firebase/functions';
+import { sha256HexUpper } from '../utils/sha256';
 
 import {
     collection,
@@ -485,6 +486,93 @@ export const updateFinancialPassword = async (newPassword) => {
     }
 };
 
+// ==========================================
+// OWNER ORDER-EDIT AUTHORIZATION CODE
+// ==========================================
+// Stored strictly in settings/security (Admin-only) plus a hash-only
+// capability doc at editCodeChecks/{SHA256_UPPER} so POS terminals can
+// verify the code without ever reading the secret or listing valid codes.
+export const getOrderEditCodeStatus = async () => {
+    try {
+        const securitySnap = await getDoc(doc(db, 'settings', 'security'));
+        if (securitySnap.exists()) {
+            const data = securitySnap.data();
+            const configured = typeof data?.orderEditCode === 'string' && data.orderEditCode.trim().length >= 4;
+            return {
+                configured,
+                updatedAt: data?.orderEditCodeUpdatedAt || null
+            };
+        }
+        return { configured: false, updatedAt: null };
+    } catch (error) {
+        console.error('Error checking order edit code status:', error);
+        return { configured: false, updatedAt: null, error: error.message };
+    }
+};
+
+export const verifyOrderEditCode = async (inputCode) => {
+    try {
+        const cleanInput = String(inputCode || '').trim();
+        if (!cleanInput) return { valid: false, notConfigured: false };
+
+        const securitySnap = await getDoc(doc(db, 'settings', 'security'));
+        if (!securitySnap.exists() || !securitySnap.data()?.orderEditCode) {
+            return { valid: false, notConfigured: true };
+        }
+
+        const storedCode = String(securitySnap.data().orderEditCode).trim();
+        return {
+            valid: sha256HexUpper(cleanInput) === sha256HexUpper(storedCode),
+            notConfigured: false
+        };
+    } catch (error) {
+        console.error('Error verifying order edit code:', error);
+        return { valid: false, notConfigured: false, error: error.message };
+    }
+};
+
+export const updateOrderEditCode = async (newCode) => {
+    try {
+        const cleanCode = String(newCode || '').trim();
+        if (cleanCode.length < 4) {
+            return { success: false, error: 'Order Edit Code must be at least 4 characters.' };
+        }
+
+        const newHash = sha256HexUpper(cleanCode);
+        const securityRef = doc(db, 'settings', 'security');
+        const securitySnap = await getDoc(securityRef);
+        const oldHash = securitySnap.exists() ? securitySnap.data()?.orderEditCodeHash : null;
+
+        // 1. Save secret + hash to admin-only settings/security
+        await setDoc(securityRef, {
+            orderEditCode: cleanCode,
+            orderEditCodeHash: newHash,
+            orderEditCodeUpdatedAt: serverTimestamp(),
+            updatedAt: serverTimestamp()
+        }, { merge: true });
+
+        // 2. Write hash-only check document for POS terminals (allow get, deny list)
+        await setDoc(doc(db, 'editCodeChecks', newHash), {
+            valid: true,
+            updatedAt: serverTimestamp()
+        });
+
+        // 3. Remove previous hash document if code changed
+        if (oldHash && oldHash !== newHash) {
+            try {
+                await deleteDoc(doc(db, 'editCodeChecks', oldHash));
+            } catch (delErr) {
+                console.warn('Could not clean up old editCodeChecks doc:', delErr);
+            }
+        }
+
+        return { success: true };
+    } catch (error) {
+        console.error('Error updating order edit code:', error);
+        return { success: false, error: error.message };
+    }
+};
+
 export const addSettings = async (settingsData) => {
     try {
         const docRef = await addDoc(collection(db, 'settings'), {
@@ -663,7 +751,9 @@ export const updateOrderStatus = async (id, status, additionalData = {}) => {
             const orderSnap = await getOrderSnapshot();
             if (orderSnap.exists()) {
                 const orderData = orderSnap.data();
-                if (!orderData.ingredientsDeducted && Array.isArray(orderData.items)) {
+                if (orderData.ingredientsDeducted && orderData.inventorySyncPending) {
+                    await reconcileOrderInventory(id);
+                } else if (!orderData.ingredientsDeducted && Array.isArray(orderData.items)) {
                     const deductions = {}; // inventoryItemId -> totalQtyToDeduct
                     for (const orderItem of orderData.items) {
                         const itemQty = Number(orderItem.quantity) || 1;
@@ -793,9 +883,84 @@ export const updateOrderStatus = async (id, status, additionalData = {}) => {
     }
 };
 
+const summarizeOrderItems = (items = []) => {
+    if (!Array.isArray(items) || items.length === 0) return 'None';
+    return items.map((it) => `${Number(it.quantity) || 1}x ${it.name}`).join(', ');
+};
+
+/**
+ * Reconciles inventory ingredient deductions for an order edited from POS mode
+ * after ingredients were already deducted.
+ */
+export const reconcileOrderInventory = async (id) => {
+    try {
+        const orderRef = doc(db, 'orders', id);
+        const orderSnap = await getDoc(orderRef);
+        if (!orderSnap.exists()) return { success: false, error: 'Order not found.' };
+
+        const orderData = orderSnap.data();
+        if (!orderData.ingredientsDeducted || !orderData.inventorySyncPending) {
+            return { success: true };
+        }
+
+        const oldDeductions = orderData.deductedIngredients || {};
+        const newDeductions = {};
+        const currentItems = Array.isArray(orderData.items) ? orderData.items : [];
+
+        for (const orderItem of currentItems) {
+            const itemQty = Number(orderItem.quantity) || 1;
+            if (!orderItem.id) continue;
+            const menuItemSnap = await getDoc(doc(db, 'items', orderItem.id));
+            if (menuItemSnap.exists()) {
+                const menuItemData = menuItemSnap.data();
+                if (Array.isArray(menuItemData.ingredients)) {
+                    for (const ing of menuItemData.ingredients) {
+                        if (ing.inventoryItemId && Number(ing.quantity) > 0) {
+                            const totalIngQty = (Number(ing.quantity) || 0) * itemQty;
+                            newDeductions[ing.inventoryItemId] = (newDeductions[ing.inventoryItemId] || 0) + totalIngQty;
+                        }
+                    }
+                }
+            }
+        }
+
+        const allInvIds = new Set([...Object.keys(oldDeductions), ...Object.keys(newDeductions)]);
+        for (const invId of allInvIds) {
+            const delta = (Number(newDeductions[invId]) || 0) - (Number(oldDeductions[invId]) || 0);
+            if (delta === 0) continue;
+
+            const invRef = doc(db, 'inventory', invId);
+            const invSnap = await getDoc(invRef);
+            if (invSnap.exists()) {
+                const currentStock = Number(invSnap.data().stockLevel) || 0;
+                const newStock = Math.max(0, currentStock - delta);
+                await updateDoc(invRef, {
+                    stockLevel: newStock,
+                    updatedAt: serverTimestamp()
+                });
+                syncInventoryStockProjection(invId, {
+                    name: invSnap.data().name,
+                    stockLevel: newStock,
+                    unit: invSnap.data().unit
+                }).catch(() => {});
+            }
+        }
+
+        await updateDoc(orderRef, {
+            deductedIngredients: newDeductions,
+            inventorySyncPending: false
+        });
+        return { success: true };
+    } catch (error) {
+        console.error('Error reconciling POS-edited order inventory:', error);
+        return { success: false, error: error.message };
+    }
+};
+
 /**
  * Edit an existing order's items, customer info, order type, payment method, and totals.
- * Automatically reconciles menu-item stock, inventory ingredient deductions, and cashier shift totals.
+ * Blocked once an order is delivered or cancelled.
+ * Automatically reconciles menu-item stock, inventory ingredient deductions, and records edit history.
  */
 export const updateOrderDetails = async (id, updatedData) => {
     try {
@@ -806,8 +971,8 @@ export const updateOrderDetails = async (id, updatedData) => {
         }
 
         const orderData = orderSnap.data();
-        if (orderData.status === 'cancelled') {
-            return { success: false, error: 'Cancelled orders cannot be edited.' };
+        if (orderData.status === 'cancelled' || orderData.status === 'delivered') {
+            return { success: false, error: 'Completed or cancelled orders cannot be edited.' };
         }
 
         const oldItems = Array.isArray(orderData.items) ? orderData.items : [];
@@ -919,6 +1084,17 @@ export const updateOrderDetails = async (id, updatedData) => {
             ...(updatedData.customer || {})
         };
 
+        const existingHistory = Array.isArray(orderData.editHistory) ? orderData.editHistory : [];
+        const historyEntry = {
+            editedAt: new Date().toISOString(),
+            editedVia: 'Admin',
+            previousTotal: oldTotal,
+            newTotal,
+            previousItemsSummary: summarizeOrderItems(oldItems),
+            newItemsSummary: summarizeOrderItems(newItems),
+            reason: (updatedData.editReason || '').trim()
+        };
+
         const updatePayload = {
             items: newItems,
             subtotal: Number(updatedData.subtotal) || 0,
@@ -930,6 +1106,8 @@ export const updateOrderDetails = async (id, updatedData) => {
             orderTaker: updatedData.orderTaker ?? orderData.orderTaker ?? '',
             customer: mergedCustomer,
             notes: updatedData.notes ?? orderData.notes ?? '',
+            editHistory: [...existingHistory, historyEntry],
+            inventorySyncPending: false,
             lastEditedAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
             editCount: increment(1)
