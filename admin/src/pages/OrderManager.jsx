@@ -60,30 +60,37 @@ const formatPakistaniWhatsAppUrl = (phone, text = '') => {
     return `https://wa.me/${cleanPhone}${text ? `?text=${encodeURIComponent(text)}` : ''}`;
 };
 
-// --- Countdown Timer Component ---
+// --- Countdown Timer Component (45-min kitchen prep countdown) ---
 const CountdownTimer = ({ startTime, durationMinutes = 45 }) => {
-    const [timeLeft, setTimeLeft] = useState('00:00');
+    const [timeLeft, setTimeLeft] = useState(`${durationMinutes}:00`);
     const [isOverdue, setIsOverdue] = useState(false);
 
     useEffect(() => {
         if (!startTime) return;
 
-        const interval = setInterval(() => {
-            const start = startTime.seconds ? new Date(startTime.seconds * 1000) : new Date(startTime);
-            const now = new Date();
-            const elapsed = now - start;
-            const remaining = (durationMinutes * 60 * 1000) - elapsed;
+        const updateTimer = () => {
+            const startMs = startTime.seconds ? startTime.seconds * 1000 : new Date(startTime).getTime();
+            if (isNaN(startMs)) return;
+
+            // Clamp elapsed >= 0 so minor device-vs-server clock skew can never inflate the countdown above durationMinutes
+            const elapsed = Math.max(0, Date.now() - startMs);
+            const maxMs = durationMinutes * 60 * 1000;
+            const remaining = maxMs - elapsed;
 
             if (remaining <= 0) {
                 setTimeLeft('00:00');
                 setIsOverdue(true);
             } else {
-                const minutes = Math.floor(remaining / 60000);
-                const seconds = Math.floor((remaining % 60000) / 1000);
+                const clamped = Math.min(maxMs, remaining);
+                const minutes = Math.floor(clamped / 60000);
+                const seconds = Math.floor((clamped % 60000) / 1000);
                 setTimeLeft(`${minutes}:${seconds.toString().padStart(2, '0')}`);
                 setIsOverdue(false);
             }
-        }, 1000);
+        };
+
+        updateTimer();
+        const interval = setInterval(updateTimer, 1000);
 
         return () => clearInterval(interval);
     }, [startTime, durationMinutes]);
@@ -100,9 +107,9 @@ const CountdownTimer = ({ startTime, durationMinutes = 45 }) => {
             padding: '4px 8px',
             borderRadius: '4px',
             border: `1px solid ${isOverdue ? 'rgba(239, 68, 68, 0.3)' : 'rgba(16, 185, 129, 0.3)'}`
-        }}>
+        }} title="45-minute kitchen prep countdown">
             <ClockIcon width={14} height={14} />
-            <span>{isOverdue ? 'Overdue' : timeLeft}</span>
+            <span>{isOverdue ? 'Overdue' : `${timeLeft} left`}</span>
         </div>
     );
 };

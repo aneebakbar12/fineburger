@@ -3,18 +3,9 @@ import { CloseIcon, PlusIcon, TrashIcon, SearchIcon } from './Icons';
 import { getMenuItems } from '../services/firebase';
 
 const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
-    const [orderType, setOrderType] = useState('Dine-in');
-    const [customerName, setCustomerName] = useState('');
-    const [customerPhone, setCustomerPhone] = useState('');
-    const [customerAddress, setCustomerAddress] = useState('');
-    const [tableNumber, setTableNumber] = useState('');
-    const [orderTaker, setOrderTaker] = useState('');
-    const [paymentMethod, setPaymentMethod] = useState('Cash');
-    const [notes, setNotes] = useState('');
     const [editReason, setEditReason] = useState('');
     const [items, setItems] = useState([]);
     const [discount, setDiscount] = useState(0);
-    const [deliveryFee, setDeliveryFee] = useState(0);
 
     const [menuItems, setMenuItems] = useState([]);
     const [menuLoading, setMenuLoading] = useState(false);
@@ -27,14 +18,6 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
     useEffect(() => {
         if (!isOpen || !order) return;
 
-        setOrderType(order.orderType || 'Dine-in');
-        setCustomerName(order.customer?.name || '');
-        setCustomerPhone(order.customer?.phone || '');
-        setCustomerAddress(order.customer?.address || '');
-        setTableNumber(order.customer?.tableNumber || '');
-        setOrderTaker(order.orderTaker || order.customer?.orderTaker || '');
-        setPaymentMethod(order.paymentMethod || (order.orderType === 'Delivery' ? 'COD' : 'Cash'));
-        setNotes(order.notes || '');
         setEditReason('');
         setItems(
             (order.items || []).map((item) => ({
@@ -45,7 +28,6 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
             }))
         );
         setDiscount(Number(order.discount) || 0);
-        setDeliveryFee(Number(order.deliveryFee) || 0);
         setMenuSearch('');
         setSelectedMenuItem(null);
         setSelectedVariations({});
@@ -70,7 +52,7 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
         return () => {
             cancelled = true;
         };
-    }, [isOpen, order]);
+    }, [isOpen, order?.id]);
 
     const filteredMenu = useMemo(() => {
         const q = menuSearch.trim().toLowerCase();
@@ -88,11 +70,13 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
         }, 0);
     }, [items]);
 
-    const effectiveDeliveryFee = orderType === 'Delivery' ? Math.max(0, Number(deliveryFee) || 0) : 0;
-    const effectiveDiscount = Math.max(0, Number(discount) || 0);
-    const total = Math.max(0, subtotal - effectiveDiscount + effectiveDeliveryFee);
+    const deliveryFee = order?.orderType === 'Delivery' ? Math.max(0, Number(order?.deliveryFee) || 0) : 0;
+    const effectiveDiscount = Math.min(subtotal, Math.max(0, Number(discount) || 0));
+    const total = Math.max(0, subtotal - effectiveDiscount + deliveryFee);
 
     if (!isOpen || !order) return null;
+
+    const isLocked = order.status === 'delivered' || order.status === 'cancelled';
 
     const handleSelectMenuItem = (menuItem) => {
         const hasVariations = Array.isArray(menuItem.variations) && menuItem.variations.length > 0;
@@ -151,16 +135,9 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
         setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, quantity: parsed } : it)));
     };
 
-    const handlePriceChange = (idx, nextPrice) => {
-        const parsed = Math.max(0, Number(nextPrice) || 0);
-        setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, unitPrice: parsed, price: parsed } : it)));
-    };
-
     const handleRemoveItem = (idx) => {
         setItems((prev) => prev.filter((_, i) => i !== idx));
     };
-
-    const isLocked = order.status === 'delivered' || order.status === 'cancelled';
 
     const handleSubmit = async (e) => {
         e.preventDefault();
@@ -174,18 +151,14 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
             setErrorMsg('Order must contain at least one item.');
             return;
         }
-        if (orderType === 'Dine-in' && !tableNumber.trim()) {
-            setErrorMsg('Please enter a Table Number for Dine-in orders.');
-            return;
-        }
 
         setSaving(true);
         try {
             const payload = {
-                orderType,
-                paymentMethod,
-                orderTaker: orderTaker.trim(),
-                notes: notes.trim(),
+                orderType: order.orderType || 'Dine-in',
+                paymentMethod: order.paymentMethod || 'Cash',
+                orderTaker: order.orderTaker || order.customer?.orderTaker || '',
+                notes: order.notes || '',
                 editReason: editReason.trim(),
                 items: items.map((it) => ({
                     ...it,
@@ -195,16 +168,9 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
                 })),
                 subtotal,
                 discount: effectiveDiscount,
-                deliveryFee: effectiveDeliveryFee,
+                deliveryFee,
                 total,
-                customer: {
-                    ...(order.customer || {}),
-                    name: customerName.trim(),
-                    phone: customerPhone.trim(),
-                    address: orderType === 'Delivery' ? customerAddress.trim() : '',
-                    tableNumber: orderType === 'Dine-in' ? tableNumber.trim() : '',
-                    orderTaker: orderTaker.trim(),
-                },
+                customer: order.customer || {},
             };
 
             const res = await onSave(order.id, payload);
@@ -241,6 +207,11 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
         letterSpacing: '0.4px',
     };
 
+    const customerSummary =
+        order.orderType === 'Dine-in'
+            ? `Dine-in • Table #${order.customer?.tableNumber || 'N/A'}`
+            : `${order.orderType || 'Order'} • ${order.customer?.name || 'Guest'}`;
+
     return (
         <div
             className="modal-overlay"
@@ -267,31 +238,46 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
                     backgroundColor: 'var(--surface-card, #14171f)',
                     borderRadius: '14px',
                     width: '96%',
-                    maxWidth: '860px',
-                    maxHeight: '92vh',
+                    maxWidth: '680px',
+                    maxHeight: '90vh',
                     overflowY: 'auto',
                     border: '1px solid var(--surface-border, rgba(255,255,255,0.12))',
                     boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.85)',
                 }}
             >
-                <form onSubmit={handleSubmit} style={{ padding: '24px' }}>
+                <form onSubmit={handleSubmit} style={{ padding: '22px' }}>
                     {/* Header */}
                     <div
                         style={{
                             display: 'flex',
                             justifyContent: 'space-between',
-                            alignItems: 'center',
+                            alignItems: 'flex-start',
                             borderBottom: '1px solid var(--surface-border)',
-                            paddingBottom: '14px',
-                            marginBottom: '18px',
+                            paddingBottom: '12px',
+                            marginBottom: '16px',
                         }}
                     >
                         <div>
-                            <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: '#fff' }}>
-                                Edit Order #{orderRef}
-                            </h2>
-                            <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)', marginTop: '3px' }}>
-                                Modify items, quantities, customer info, or discounts — stock &amp; shift totals sync automatically.
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                                <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: '#fff' }}>
+                                    Edit Order #{orderRef}
+                                </h2>
+                                <span
+                                    style={{
+                                        padding: '3px 9px',
+                                        borderRadius: '5px',
+                                        fontSize: '11px',
+                                        fontWeight: 700,
+                                        backgroundColor: 'var(--surface-elevated, #1d222d)',
+                                        color: 'var(--color-accent, #FFB400)',
+                                        border: '1px solid rgba(255, 180, 0, 0.25)',
+                                    }}
+                                >
+                                    {customerSummary}
+                                </span>
+                            </div>
+                            <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)', marginTop: '4px' }}>
+                                Add/remove items, update quantities, or adjust discount. Item prices stay locked to menu rates.
                             </div>
                         </div>
                         <button
@@ -319,186 +305,36 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
                                 padding: '10px 14px',
                                 borderRadius: '8px',
                                 fontSize: '13px',
-                                marginBottom: '16px',
+                                marginBottom: '14px',
                             }}
                         >
                             {errorMsg}
                         </div>
                     )}
 
-                    {/* Customer & Order Info */}
-                    <div
-                        style={{
-                            backgroundColor: 'var(--surface-elevated, #1d222d)',
-                            padding: '16px',
-                            borderRadius: '10px',
-                            marginBottom: '18px',
-                        }}
-                    >
-                        <h3
-                            style={{
-                                fontSize: '13px',
-                                color: 'var(--color-accent, #FFB400)',
-                                margin: '0 0 12px 0',
-                                textTransform: 'uppercase',
-                                letterSpacing: '0.5px',
-                            }}
-                        >
-                            Order &amp; Customer Details
-                        </h3>
-
-                        <div
-                            style={{
-                                display: 'grid',
-                                gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-                                gap: '12px',
-                            }}
-                        >
-                            <div>
-                                <label style={labelStyle}>Order Type</label>
-                                <select
-                                    value={orderType}
-                                    onChange={(e) => setOrderType(e.target.value)}
-                                    style={inputStyle}
-                                >
-                                    <option value="Dine-in">Dine-in</option>
-                                    <option value="Takeaway">Takeaway</option>
-                                    <option value="Delivery">Delivery</option>
-                                </select>
-                            </div>
-
-                            {orderType === 'Dine-in' ? (
-                                <div>
-                                    <label style={labelStyle}>Table Number *</label>
-                                    <input
-                                        type="text"
-                                        value={tableNumber}
-                                        onChange={(e) => setTableNumber(e.target.value)}
-                                        placeholder="e.g. 5"
-                                        style={inputStyle}
-                                    />
-                                </div>
-                            ) : (
-                                <>
-                                    <div>
-                                        <label style={labelStyle}>Customer Name</label>
-                                        <input
-                                            type="text"
-                                            value={customerName}
-                                            onChange={(e) => setCustomerName(e.target.value)}
-                                            placeholder="Customer name"
-                                            style={inputStyle}
-                                        />
-                                    </div>
-                                    <div>
-                                        <label style={labelStyle}>Phone</label>
-                                        <input
-                                            type="text"
-                                            value={customerPhone}
-                                            onChange={(e) => setCustomerPhone(e.target.value)}
-                                            placeholder="03XX-XXXXXXX"
-                                            style={inputStyle}
-                                        />
-                                    </div>
-                                </>
-                            )}
-
-                            <div>
-                                <label style={labelStyle}>Payment Method</label>
-                                <select
-                                    value={paymentMethod}
-                                    onChange={(e) => setPaymentMethod(e.target.value)}
-                                    style={inputStyle}
-                                >
-                                    <option value="Cash">Cash</option>
-                                    <option value="COD">COD</option>
-                                    <option value="Card">Card</option>
-                                    <option value="Online">Online</option>
-                                </select>
-                            </div>
-
-                            <div>
-                                <label style={labelStyle}>Order Taker / Waiter</label>
-                                <input
-                                    type="text"
-                                    value={orderTaker}
-                                    onChange={(e) => setOrderTaker(e.target.value)}
-                                    placeholder="Staff name"
-                                    style={inputStyle}
-                                />
-                            </div>
-
-                            {orderType === 'Delivery' && (
-                                <div style={{ gridColumn: '1 / -1' }}>
-                                    <label style={labelStyle}>Delivery Address</label>
-                                    <input
-                                        type="text"
-                                        value={customerAddress}
-                                        onChange={(e) => setCustomerAddress(e.target.value)}
-                                        placeholder="Full delivery address"
-                                        style={inputStyle}
-                                    />
-                                </div>
-                            )}
-
-                            <div style={{ gridColumn: '1 / -1' }}>
-                                <label style={labelStyle}>Notes / Kitchen Instructions</label>
-                                <input
-                                    type="text"
-                                    value={notes}
-                                    onChange={(e) => setNotes(e.target.value)}
-                                    placeholder="Optional notes (e.g. extra spicy, no mayo)"
-                                    style={inputStyle}
-                                />
-                            </div>
-
-                            <div style={{ gridColumn: '1 / -1' }}>
-                                <label style={labelStyle}>Reason for Edit (Recorded in Audit Log)</label>
-                                <input
-                                    type="text"
-                                    value={editReason}
-                                    onChange={(e) => setEditReason(e.target.value)}
-                                    placeholder="e.g. Customer added 2 drinks / swapped burger flavor"
-                                    style={inputStyle}
-                                />
-                            </div>
-                        </div>
-                    </div>
-
                     {/* Items Section */}
                     <div
                         style={{
                             backgroundColor: 'var(--surface-elevated, #1d222d)',
-                            padding: '16px',
+                            padding: '14px',
                             borderRadius: '10px',
-                            marginBottom: '18px',
+                            marginBottom: '14px',
                         }}
                     >
-                        <div
+                        <h3
                             style={{
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                                marginBottom: '12px',
-                                flexWrap: 'wrap',
-                                gap: '10px',
+                                fontSize: '12px',
+                                color: 'var(--color-accent, #FFB400)',
+                                margin: '0 0 10px 0',
+                                textTransform: 'uppercase',
+                                letterSpacing: '0.5px',
                             }}
                         >
-                            <h3
-                                style={{
-                                    fontSize: '13px',
-                                    color: 'var(--color-accent, #FFB400)',
-                                    margin: 0,
-                                    textTransform: 'uppercase',
-                                    letterSpacing: '0.5px',
-                                }}
-                            >
-                                Order Items ({items.length})
-                            </h3>
-                        </div>
+                            Order Items ({items.length})
+                        </h3>
 
                         {/* Add Menu Item Search */}
-                        <div style={{ marginBottom: '14px', position: 'relative' }}>
+                        <div style={{ marginBottom: '12px', position: 'relative' }}>
                             <div style={{ position: 'relative' }}>
                                 <SearchIcon
                                     width={15}
@@ -524,7 +360,7 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
                                 <div
                                     style={{
                                         marginTop: '6px',
-                                        maxHeight: '180px',
+                                        maxHeight: '170px',
                                         overflowY: 'auto',
                                         backgroundColor: 'var(--surface-card, #14171f)',
                                         border: '1px solid var(--surface-border)',
@@ -577,7 +413,7 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
                                 </div>
                             )}
 
-                            {/* Variation Picker for selected item */}
+                            {/* Variation Picker */}
                             {selectedMenuItem && (
                                 <div
                                     style={{
@@ -643,7 +479,7 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
                             )}
                         </div>
 
-                        {/* Current Items List */}
+                        {/* Current Items List (Read-only unit price) */}
                         {items.length === 0 ? (
                             <div style={{ padding: '16px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '13px' }}>
                                 No items in this order. Search above to add items.
@@ -663,36 +499,27 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
                                         <div
                                             key={`${item.id || item.name}-${idx}`}
                                             style={{
-                                                display: 'grid',
-                                                gridTemplateColumns: '1fr auto auto auto auto',
-                                                gap: '10px',
+                                                display: 'flex',
+                                                flexWrap: 'wrap',
+                                                justifyContent: 'space-between',
                                                 alignItems: 'center',
+                                                gap: '10px',
                                                 backgroundColor: 'var(--surface-card, #14171f)',
                                                 padding: '10px 12px',
                                                 borderRadius: '8px',
                                                 border: '1px solid rgba(255,255,255,0.06)',
                                             }}
                                         >
-                                            <div>
+                                            <div style={{ flex: '1 1 180px' }}>
                                                 <div style={{ color: '#fff', fontWeight: 600, fontSize: '13px' }}>{item.name}</div>
                                                 {varText && (
                                                     <div style={{ color: 'var(--text-muted)', fontSize: '11px', marginTop: '2px' }}>
                                                         {varText}
                                                     </div>
                                                 )}
-                                            </div>
-
-                                            {/* Unit Price */}
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Rs.</span>
-                                                <input
-                                                    type="number"
-                                                    min="0"
-                                                    value={unitPrice}
-                                                    onChange={(e) => handlePriceChange(idx, e.target.value)}
-                                                    style={{ ...inputStyle, width: '78px', padding: '6px 8px', textAlign: 'right' }}
-                                                    title="Unit Price (Rs.)"
-                                                />
+                                                <div style={{ color: 'var(--text-secondary)', fontSize: '11px', marginTop: '2px' }}>
+                                                    Rs. {unitPrice} each
+                                                </div>
                                             </div>
 
                                             {/* Quantity Stepper */}
@@ -740,29 +567,29 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
                                                 </button>
                                             </div>
 
-                                            {/* Line Total */}
-                                            <div style={{ minWidth: '80px', textAlign: 'right', color: 'var(--color-accent)', fontWeight: 700, fontSize: '13px' }}>
-                                                Rs. {lineTotal}
+                                            {/* Line Total + Remove */}
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                                <div style={{ minWidth: '72px', textAlign: 'right', color: 'var(--color-accent)', fontWeight: 700, fontSize: '13px' }}>
+                                                    Rs. {lineTotal}
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleRemoveItem(idx)}
+                                                    style={{
+                                                        background: 'rgba(239, 68, 68, 0.12)',
+                                                        border: '1px solid rgba(239, 68, 68, 0.3)',
+                                                        color: '#ef4444',
+                                                        borderRadius: '6px',
+                                                        padding: '6px',
+                                                        cursor: 'pointer',
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                    }}
+                                                    title="Remove item"
+                                                >
+                                                    <TrashIcon width={14} height={14} />
+                                                </button>
                                             </div>
-
-                                            {/* Remove */}
-                                            <button
-                                                type="button"
-                                                onClick={() => handleRemoveItem(idx)}
-                                                style={{
-                                                    background: 'rgba(239, 68, 68, 0.12)',
-                                                    border: '1px solid rgba(239, 68, 68, 0.3)',
-                                                    color: '#ef4444',
-                                                    borderRadius: '6px',
-                                                    padding: '6px',
-                                                    cursor: 'pointer',
-                                                    display: 'inline-flex',
-                                                    alignItems: 'center',
-                                                }}
-                                                title="Remove item"
-                                            >
-                                                <TrashIcon width={14} height={14} />
-                                            </button>
                                         </div>
                                     );
                                 })}
@@ -770,22 +597,22 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
                         )}
                     </div>
 
-                    {/* Totals & Adjustments */}
+                    {/* Totals & Discount */}
                     <div
                         style={{
                             backgroundColor: 'var(--surface-elevated, #1d222d)',
-                            padding: '16px',
+                            padding: '14px',
                             borderRadius: '10px',
-                            marginBottom: '20px',
+                            marginBottom: '14px',
                             display: 'grid',
-                            gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
-                            gap: '14px',
+                            gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+                            gap: '12px',
                             alignItems: 'end',
                         }}
                     >
                         <div>
                             <label style={labelStyle}>Items Subtotal</label>
-                            <div style={{ fontSize: '16px', fontWeight: 700, color: '#fff', padding: '8px 0' }}>
+                            <div style={{ fontSize: '16px', fontWeight: 700, color: '#fff', padding: '7px 0' }}>
                                 Rs. {subtotal}
                             </div>
                         </div>
@@ -795,31 +622,40 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
                             <input
                                 type="number"
                                 min="0"
+                                max={subtotal}
                                 value={discount}
                                 onChange={(e) => setDiscount(e.target.value)}
                                 style={inputStyle}
                             />
                         </div>
 
-                        {orderType === 'Delivery' && (
+                        {deliveryFee > 0 && (
                             <div>
-                                <label style={labelStyle}>Delivery Fee (Rs.)</label>
-                                <input
-                                    type="number"
-                                    min="0"
-                                    value={deliveryFee}
-                                    onChange={(e) => setDeliveryFee(e.target.value)}
-                                    style={inputStyle}
-                                />
+                                <label style={labelStyle}>Delivery Fee</label>
+                                <div style={{ fontSize: '15px', fontWeight: 600, color: 'var(--text-secondary)', padding: '7px 0' }}>
+                                    Rs. {deliveryFee}
+                                </div>
                             </div>
                         )}
 
                         <div style={{ textAlign: 'right' }}>
-                            <label style={labelStyle}>Updated Grand Total</label>
-                            <div style={{ fontSize: '20px', fontWeight: 800, color: 'var(--color-accent, #FFB400)', padding: '4px 0' }}>
+                            <label style={labelStyle}>Updated Total</label>
+                            <div style={{ fontSize: '20px', fontWeight: 800, color: 'var(--color-accent, #FFB400)', padding: '3px 0' }}>
                                 Rs. {total}
                             </div>
                         </div>
+                    </div>
+
+                    {/* Optional Audit Reason */}
+                    <div style={{ marginBottom: '16px' }}>
+                        <label style={labelStyle}>Reason for Edit (Optional — Audit Log)</label>
+                        <input
+                            type="text"
+                            value={editReason}
+                            onChange={(e) => setEditReason(e.target.value)}
+                            placeholder="e.g. Customer added drink / changed item"
+                            style={inputStyle}
+                        />
                     </div>
 
                     {/* Footer Actions */}
