@@ -36,3 +36,6 @@ Thumbs.db
 # Service account credentials
 functions/service-account.json
 service-account.json
+
+# Standalone local landing / suspended page (excluded from repo)
+suspended-page/

@@ -139,8 +139,7 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
         setItems((prev) => prev.filter((_, i) => i !== idx));
     };
 
-    const handleSubmit = async (e) => {
-        e.preventDefault();
+    const executeSave = async (printUpdatedKot = false) => {
         setErrorMsg('');
 
         if (isLocked) {
@@ -173,7 +172,10 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
                 customer: order.customer || {},
             };
 
-            const res = await onSave(order.id, payload);
+            const res = await onSave(order.id, payload, {
+                printUpdatedKot,
+                previousItems: order.items || []
+            });
             if (res?.success) {
                 onClose();
             } else {
@@ -184,6 +186,11 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
         } finally {
             setSaving(false);
         }
+    };
+
+    const handleSubmit = async (e) => {
+        e.preventDefault();
+        await executeSave(true);
     };
 
     const inputStyle = {
@@ -659,15 +666,33 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
                     </div>
 
                     {/* Footer Actions */}
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap' }}>
                         <button
                             type="button"
                             onClick={onClose}
                             className="btn btn-secondary"
-                            style={{ padding: '10px 18px', fontSize: '13px' }}
+                            style={{ padding: '10px 16px', fontSize: '13px' }}
                             disabled={saving}
                         >
                             Cancel
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => executeSave(false)}
+                            disabled={saving || items.length === 0 || isLocked}
+                            style={{
+                                backgroundColor: 'rgba(59, 130, 246, 0.16)',
+                                color: '#93c5fd',
+                                border: '1px solid rgba(59, 130, 246, 0.45)',
+                                borderRadius: '8px',
+                                padding: '10px 16px',
+                                fontWeight: 700,
+                                fontSize: '13px',
+                                cursor: saving || items.length === 0 || isLocked ? 'not-allowed' : 'pointer',
+                                opacity: saving || items.length === 0 || isLocked ? 0.55 : 1,
+                            }}
+                        >
+                            {saving ? 'Saving...' : 'Save Only'}
                         </button>
                         <button
                             type="submit"
@@ -677,14 +702,14 @@ const EditOrderModal = ({ order, orderRef, isOpen, onClose, onSave }) => {
                                 color: '#000',
                                 border: 'none',
                                 borderRadius: '8px',
-                                padding: '10px 22px',
+                                padding: '10px 20px',
                                 fontWeight: 800,
                                 fontSize: '13px',
                                 cursor: saving || items.length === 0 || isLocked ? 'not-allowed' : 'pointer',
                                 opacity: saving || items.length === 0 || isLocked ? 0.6 : 1,
                             }}
                         >
-                            {isLocked ? 'Order Completed (Locked)' : saving ? 'Saving...' : 'Save Order Changes'}
+                            {isLocked ? 'Order Completed (Locked)' : saving ? 'Saving...' : '🎟️ Save & Print Updated KOT'}
                         </button>
                     </div>
                 </form>

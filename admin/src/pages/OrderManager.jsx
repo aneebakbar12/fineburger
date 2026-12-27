@@ -47,6 +47,51 @@ const escapeHtml = (str) => {
         .replace(/'/g, '&#39;');
 };
 
+// Helper for computing added/removed item deltas between old and updated order items
+const computeOrderItemDiff = (oldItems = [], newItems = []) => {
+    const toKey = (it) => `${it.id || it.name || ''}::${JSON.stringify(it.selectedVariations || {})}`;
+    const mapOld = new Map();
+    const mapNew = new Map();
+
+    (oldItems || []).forEach((it) => {
+        const k = toKey(it);
+        const prev = mapOld.get(k);
+        mapOld.set(k, {
+            name: it.name,
+            variations: it.selectedVariations || {},
+            qty: (prev?.qty || 0) + (Number(it.quantity) || 1)
+        });
+    });
+
+    (newItems || []).forEach((it) => {
+        const k = toKey(it);
+        const prev = mapNew.get(k);
+        mapNew.set(k, {
+            name: it.name,
+            variations: it.selectedVariations || {},
+            qty: (prev?.qty || 0) + (Number(it.quantity) || 1)
+        });
+    });
+
+    const changes = [];
+    const allKeys = new Set([...mapOld.keys(), ...mapNew.keys()]);
+    allKeys.forEach((k) => {
+        const o = mapOld.get(k);
+        const n = mapNew.get(k);
+        const delta = (n?.qty || 0) - (o?.qty || 0);
+        if (delta !== 0) {
+            const meta = n || o;
+            changes.push({
+                type: delta > 0 ? 'add' : 'remove',
+                qty: Math.abs(delta),
+                name: meta.name,
+                variations: meta.variations
+            });
+        }
+    });
+    return changes;
+};
+
 // Helper for Pakistani WhatsApp chat links
 const formatPakistaniWhatsAppUrl = (phone, text = '') => {
     if (!phone) return '#';
@@ -614,6 +659,8 @@ const OrderManager = () => {
 
     const handlePrintKitchenTokenRef = useRef();
     const knownOrderIdsRef = useRef(new Set());
+    const knownOrderEditsRef = useRef(new Map());
+    const localAdminEditedIdsRef = useRef(new Set());
     const isInitialOrdersLoadRef = useRef(true);
 
     const handleToggleAutoPrint = () => {
@@ -713,7 +760,13 @@ const OrderManager = () => {
                 });
 
                 if (isInitialOrdersLoadRef.current) {
-                    list.forEach(o => knownOrderIdsRef.current.add(o.id));
+                    list.forEach(o => {
+                        knownOrderIdsRef.current.add(o.id);
+                        knownOrderEditsRef.current.set(o.id, {
+                            editCount: Number(o.editCount) || 0,
+                            items: Array.isArray(o.items) ? o.items : []
+                        });
+                    });
                     isInitialOrdersLoadRef.current = false;
                 } else {
                     if (autoPrintTokensRef.current && handlePrintKitchenTokenRef.current) {
@@ -733,8 +786,46 @@ const OrderManager = () => {
                             const channelLabel = newOrder.placedByStaff ? 'Counter' : 'Online';
                             toast.success(`🖨️ Auto-printed ${channelLabel} KOT token for #${getOrderRef(newOrder)}`);
                         });
+
+                        // Auto-print UPDATED KOT when an active order is edited externally (e.g. from Waiter POS Mode)
+                        const externallyEditedOrders = list.filter(o => {
+                            if (!knownOrderIdsRef.current.has(o.id)) return false;
+                            if (!['pending', 'preparing', 'ready'].includes(o.status)) return false;
+                            const prev = knownOrderEditsRef.current.get(o.id);
+                            const currentEditCount = Number(o.editCount) || 0;
+                            if (!prev || currentEditCount <= prev.editCount) return false;
+                            if (localAdminEditedIdsRef.current.has(o.id)) {
+                                localAdminEditedIdsRef.current.delete(o.id);
+                                return false;
+                            }
+                            return true;
+                        });
+
+                        externallyEditedOrders.forEach((editedOrder, idx) => {
+                            const prev = knownOrderEditsRef.current.get(editedOrder.id);
+                            const changes = computeOrderItemDiff(prev?.items || [], editedOrder.items || []);
+                            const latestHistory = Array.isArray(editedOrder.editHistory) && editedOrder.editHistory.length > 0
+                                ? editedOrder.editHistory[editedOrder.editHistory.length - 1]
+                                : null;
+                            setTimeout(() => {
+                                if (handlePrintKitchenTokenRef.current) {
+                                    handlePrintKitchenTokenRef.current(editedOrder, true, {
+                                        isUpdated: true,
+                                        changes,
+                                        reason: latestHistory?.reason || ''
+                                    });
+                                }
+                            }, idx * 450);
+                            toast.info(`🖨️ Auto-printed UPDATED KOT for #${getOrderRef(editedOrder)}`);
+                        });
                     }
-                    list.forEach(o => knownOrderIdsRef.current.add(o.id));
+                    list.forEach(o => {
+                        knownOrderIdsRef.current.add(o.id);
+                        knownOrderEditsRef.current.set(o.id, {
+                            editCount: Number(o.editCount) || 0,
+                            items: Array.isArray(o.items) ? o.items : []
+                        });
+                    });
                 }
             },
             {
@@ -890,11 +981,36 @@ const OrderManager = () => {
         setCancellingOrderId(null);
     };
 
-    const handleSaveOrderEdit = async (orderId, updatedData) => {
+    const handleSaveOrderEdit = async (orderId, updatedData, options = {}) => {
+        const existingOrder = orders.find(o => o.id === orderId);
+        const previousItems = options.previousItems || existingOrder?.items || [];
+
+        // Mark locally so auto-print listener doesn't duplicate an Admin-side edit
+        localAdminEditedIdsRef.current.add(orderId);
         const res = await updateOrderDetails(orderId, updatedData);
         if (res.success) {
-            toast.success('Order updated successfully! Stock & totals synced.');
+            if (options.printUpdatedKot) {
+                const changes = computeOrderItemDiff(previousItems, updatedData.items || []);
+                const orderForPrint = {
+                    ...(existingOrder || {}),
+                    id: orderId,
+                    ...updatedData,
+                    customer: {
+                        ...(existingOrder?.customer || {}),
+                        ...(updatedData.customer || {})
+                    }
+                };
+                handlePrintKitchenToken(orderForPrint, false, {
+                    isUpdated: true,
+                    changes,
+                    reason: updatedData.editReason || ''
+                });
+                toast.success('Order updated & Updated KOT sent to printer!');
+            } else {
+                toast.success('Order updated successfully! Stock & totals synced.');
+            }
         } else {
+            localAdminEditedIdsRef.current.delete(orderId);
             toast.error('Failed to update order: ' + (res.error || 'Unknown error'));
         }
         return res;
@@ -1084,8 +1200,12 @@ const OrderManager = () => {
         printWindow.focus();
     };
 
-    const handlePrintKitchenToken = (order, isAutoPrint = false) => {
+    const handlePrintKitchenToken = (order, isAutoPrint = false, editMeta = null) => {
         const orderRef = getOrderRef(order);
+        const isUpdated = Boolean(editMeta?.isUpdated);
+        const changes = Array.isArray(editMeta?.changes) ? editMeta.changes : [];
+        const editReason = editMeta?.reason ? escapeHtml(editMeta.reason) : '';
+
         const printWindow = window.open('', '_blank');
         if (!printWindow) {
             if (!isAutoPrint) {
@@ -1099,11 +1219,26 @@ const OrderManager = () => {
         const cashierName = escapeHtml(order.cashierName || order.cashSettledByCashierName || activeCashier?.name || 'Counter');
         const orderTaker = escapeHtml(order.orderTaker || order.customer?.orderTaker);
 
+        const changesHtml = isUpdated ? `
+            <div class="changes-box">
+                <div class="changes-title">WHAT CHANGED:</div>
+                ${changes.length > 0 ? changes.map(c => `
+                    <div class="change-line">
+                        <span>${c.type === 'add' ? '+ ADD' : '- REMOVE'} ${escapeHtml(c.qty)}x ${escapeHtml(c.name)}</span>
+                    </div>
+                    ${c.variations && Object.keys(c.variations).length > 0 ? `
+                        <div class="item-var">${escapeHtml(Object.values(c.variations).join(', '))}</div>
+                    ` : ''}
+                `).join('') : '<div class="change-line">Discount / Order Details Updated</div>'}
+                ${editReason ? `<div class="change-reason">Note: ${editReason}</div>` : ''}
+            </div>
+        ` : '';
+
         printWindow.document.write(`
             <!DOCTYPE html>
             <html>
                 <head>
-                    <title>TOKEN #${escapeHtml(orderRef)}</title>
+                    <title>${isUpdated ? 'UPDATED TOKEN' : 'TOKEN'} #${escapeHtml(orderRef)}</title>
                     <meta charset="utf-8" />
                     <style>
                         ${THERMAL_80MM_BASE_CSS}
@@ -1117,6 +1252,50 @@ const OrderManager = () => {
                             font-size: 18px;
                             font-weight: 900;
                             letter-spacing: 1px;
+                        }
+                        .token-badge-updated {
+                            background: #000000;
+                            color: #ffffff;
+                            padding: 4px 6px;
+                            margin-bottom: 4px;
+                            font-size: 18px;
+                            font-weight: 900;
+                            letter-spacing: 1px;
+                            -webkit-print-color-adjust: exact;
+                            print-color-adjust: exact;
+                        }
+                        .changes-box {
+                            border: 2px solid #000000;
+                            padding: 6px;
+                            margin: 6px 0;
+                        }
+                        .changes-title {
+                            font-size: 13px;
+                            font-weight: 900;
+                            border-bottom: 1.5px dashed #000000;
+                            padding-bottom: 3px;
+                            margin-bottom: 4px;
+                            letter-spacing: 0.5px;
+                        }
+                        .change-line {
+                            font-size: 16px;
+                            font-weight: 900;
+                            margin: 3px 0;
+                            color: #000000;
+                        }
+                        .change-reason {
+                            font-size: 12px;
+                            font-weight: 800;
+                            margin-top: 4px;
+                            padding-top: 3px;
+                            border-top: 1px dotted #000000;
+                        }
+                        .section-subtitle {
+                            font-size: 12px;
+                            font-weight: 900;
+                            letter-spacing: 0.5px;
+                            margin: 4px 0 2px 0;
+                            text-transform: uppercase;
                         }
                         .token-ref {
                             font-size: 24px;
@@ -1181,7 +1360,9 @@ const OrderManager = () => {
                 </head>
                 <body>
                     <div class="token-header">
-                        <div class="token-badge">*** KITCHEN TOKEN ***</div>
+                        ${isUpdated
+                            ? '<div class="token-badge-updated">*** UPDATED ORDER ***</div>'
+                            : '<div class="token-badge">*** KITCHEN TOKEN ***</div>'}
                         <div class="token-ref">#${escapeHtml(orderRef)}</div>
                         <div class="token-service">
                             ${order.orderType === 'Dine-in'
@@ -1193,7 +1374,10 @@ const OrderManager = () => {
                         <div class="token-meta">${new Date().toLocaleTimeString('en-PK', { timeZone: 'Asia/Karachi', hour: '2-digit', minute: '2-digit', second: '2-digit' })} • ${new Date().toLocaleDateString('en-PK', { timeZone: 'Asia/Karachi' })}</div>
                     </div>
 
+                    ${changesHtml}
+
                     <div class="items-box">
+                        ${isUpdated ? '<div class="section-subtitle">FULL REVISED ORDER:</div>' : ''}
                         ${(order.items || []).map(item => `
                             <div>
                                 <div class="item-line">
